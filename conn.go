@@ -1,6 +1,7 @@
 package redisc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -171,13 +172,45 @@ func (c *Conn) bind(slot int) (rc redis.Conn, ok bool, err error) {
 	return rc, ok, err
 }
 
-func cmdSlot(_ string, args []interface{}) int {
-	slot := -1
-	if len(args) > 0 {
-		key := fmt.Sprintf("%s", args[0])
-		slot = Slot(key)
+// Resolve a custom key once so routing and retries use the same value
+// Redigo will send. Leave the caller's argument slice unchanged.
+func commandArgs(args []interface{}) []interface{} {
+	if len(args) == 0 {
+		return args
 	}
-	return slot
+	key, ok := args[0].(redis.Argument)
+	if !ok {
+		return args
+	}
+	args = append([]interface{}(nil), args...)
+	args[0] = key.RedisArg()
+	// Redigo only calls RedisArg once, even if it returns another Argument.
+	if _, nested := args[0].(redis.Argument); nested {
+		args[0] = fmt.Sprint(args[0])
+	}
+	return args
+}
+
+// Match Redigo's wire encoding of the first argument.
+func cmdSlot(_ string, args []interface{}) int {
+	if len(args) == 0 {
+		return -1
+	}
+	switch key := args[0].(type) {
+	case string:
+		return Slot(key)
+	case []byte:
+		return Slot(string(key))
+	case nil:
+		return Slot("")
+	case bool:
+		if key {
+			return Slot("1")
+		}
+		return Slot("0")
+	default:
+		return Slot(fmt.Sprint(key))
+	}
 }
 
 // BindConn is a convenience function that checks if c implements a Bind method
@@ -268,43 +301,61 @@ func (c *Conn) Do(cmd string, args ...interface{}) (interface{}, error) {
 //
 // The timeout overrides the read timeout set when dialing the connection (in
 // the DialOptions of the Cluster).
-func (c *Conn) DoWithTimeout(timeout time.Duration, cmd string, args ...interface{}) (v interface{}, err error) {
-	// The blank command is a special redigo/redis command that flushes the
-	// output buffer and receives all pending replies. This is used, for example,
-	// when returning a Redis connection back to the pool. If we receive the
-	// blank command, don't bind to a random node if this connection is not bound
-	// yet.
+func (c *Conn) DoWithTimeout(timeout time.Duration, cmd string, args ...interface{}) (interface{}, error) {
+	v, _, err := c.do(timeout, false, cmd, commandArgs(args))
+	return v, err
+}
+
+// Return the parsed redirect to RetryConn so the address policy runs once.
+func (c *Conn) do(timeout time.Duration, retry bool, cmd string, args []interface{}) (interface{}, *RedirError, error) {
+	// Redigo uses the blank command to drain pending replies. It must not
+	// cause a new connection to be opened.
 	if cmd == "" && len(args) == 0 {
 		c.mu.Lock()
-		rc := c.rc
+		unbound := c.rc == nil
 		c.mu.Unlock()
-		if rc == nil {
-			return nil, nil
+		if unbound {
+			return nil, nil, nil
 		}
 	}
 
 	rc, _, err := c.bind(cmdSlot(cmd, args))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if timeout < 0 {
+	var v interface{}
+	switch {
+	case timeout >= 0:
+		v, err = redis.DoWithTimeout(rc, timeout, cmd, args...)
+	case retry:
+		v, err = doWithLimit(rc, cmd, args...)
+	default:
 		v, err = rc.Do(cmd, args...)
-	} else if rcwt, ok := rc.(redis.ConnWithTimeout); ok {
-		v, err = rcwt.DoWithTimeout(timeout, cmd, args...)
-	} else {
-		return nil, errors.New("redisc: connection does not support ConnWithTimeout")
 	}
-	// handle redirections, if any
-	if re := c.parseRedir(err); re != nil && re.Type == "MOVED" {
+	return v, c.handleRedirect(err), err
+}
+
+// DoContext preserves a shorter dial read timeout. Limit internal commands
+// and retries without changing the timeout on normal blocking commands.
+func doWithLimit(conn redis.Conn, cmd string, args ...interface{}) (interface{}, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return redis.DoContext(conn, ctx, cmd, args...)
+}
+
+func (c *Conn) handleRedirect(err error) *RedirError {
+	re := c.parseRedir(err)
+	if re != nil && re.Type == "MOVED" {
 		c.cluster.needsRefresh(re)
 	}
-	return v, err
+	return re
 }
 
 // Send writes the command to the client's output buffer. If the connection is
 // not yet bound to a cluster node, it will be after this call, based on the
 // rules documented in the Conn type.
 func (c *Conn) Send(cmd string, args ...interface{}) error {
+	args = commandArgs(args)
 	rc, _, err := c.bind(cmdSlot(cmd, args))
 	if err != nil {
 		return err
@@ -337,10 +388,7 @@ func (c *Conn) ReceiveWithTimeout(timeout time.Duration) (v interface{}, err err
 	} else {
 		return nil, errors.New("redisc: connection does not support ConnWithTimeout")
 	}
-	// handle redirections, if any
-	if re := c.parseRedir(err); re != nil && re.Type == "MOVED" {
-		c.cluster.needsRefresh(re)
-	}
+	_ = c.handleRedirect(err)
 	return v, err
 }
 
@@ -383,7 +431,7 @@ func (c *Conn) closeLocked() (err error) {
 	if c.rc != nil {
 		// this may be a pooled connection, so make sure the readOnly flag is reset
 		if c.readOnly {
-			_, _ = c.rc.Do("READWRITE")
+			_, _ = doWithLimit(c.rc, "READWRITE")
 		}
 		err = c.rc.Close()
 	}

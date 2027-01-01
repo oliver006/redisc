@@ -349,7 +349,7 @@ func (c *Cluster) getConnForSlot(slot int, forceDial, readOnly bool) (redis.Conn
 	}
 	conn, err := c.getConnForAddr(addr, forceDial)
 	if err == nil && readOnly {
-		_, _ = conn.Do("READONLY")
+		_, _ = doWithLimit(conn, "READONLY")
 	}
 	return conn, addr, err
 }
@@ -372,7 +372,7 @@ func (c *Cluster) getRandomConn(forceDial, readOnly bool) (redis.Conn, string, e
 		conn, err := c.getConnForAddr(addr, forceDial)
 		if err == nil {
 			if readOnly {
-				_, _ = conn.Do("READONLY")
+				_, _ = doWithLimit(conn, "READONLY")
 			}
 			return conn, addr, nil
 		}

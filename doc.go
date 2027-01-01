@@ -160,10 +160,13 @@
 // a pipeline of commands, some of which may have succeeded.
 //
 // However, a connection can be wrapped by a call to RetryConn, which
-// returns a redis.Conn interface where only calls to Do, Close and Err
+// returns a redis.Conn where only Do, DoWithTimeout, Close and Err
 // can succeed. That means pipelining is not supported, and only a single
 // command can be executed at a time, but it will automatically handle
-// MOVED and ASK replies, as well as TRYAGAIN errors.
+// MOVED and ASK replies, as well as TRYAGAIN errors. Call
+// redis.DoWithTimeout to set a read timeout for each attempt. Set dial
+// options for connection and write timeouts and Cluster.PoolWaitTime to
+// limit the wait for a pooled connection.
 //
 // Note that even if RetryConn is not used, the cluster always updates
 // its mapping of slots to nodes automatically by keeping track of

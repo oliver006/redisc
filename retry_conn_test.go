@@ -412,3 +412,98 @@ func testRetryConnTriggerRefreshes(t *testing.T, ports []string) {
 	require.NoError(t, err)
 	assert.Equal(t, idle, clients, "server-reported clients count")
 }
+
+func TestRetryConnAttemptLimit(t *testing.T) {
+	for _, max := range []int{-1, 0, 1, 3} {
+		var calls int32
+		s := redistest.StartMockServer(t, func(string, ...string) interface{} {
+			if atomic.AddInt32(&calls, 1) > 3 {
+				return resp.Error("unexpected attempt")
+			}
+			return resp.Error("TRYAGAIN")
+		})
+		t.Cleanup(s.Close)
+		c := &Cluster{StartupNodes: []string{s.Addr}}
+		rc, err := RetryConn(c.Get(), max, 0)
+		require.NoError(t, err)
+		_, err = rc.Do("PING")
+		require.EqualError(t, err, "redisc: too many attempts")
+		require.NoError(t, rc.Close())
+		if max < 1 {
+			max = 1
+		}
+		require.Equal(t, max, int(atomic.LoadInt32(&calls)))
+	}
+}
+
+func TestRetryConnTimeout(t *testing.T) {
+	for _, tc := range []struct{ typ, stall string }{
+		{"MOVED", "GET"}, {"ASK", "ASKING"}, {"ASK", "GET"},
+	} {
+		t.Run(tc.typ+"/"+tc.stall, func(t *testing.T) {
+			release := make(chan struct{})
+			received := make(chan struct{}, 1)
+			dst := redistest.StartMockServer(t, func(cmd string, _ ...string) interface{} {
+				if cmd == tc.stall {
+					received <- struct{}{}
+					select {
+					case <-release:
+					case <-time.After(600 * time.Millisecond):
+					}
+				}
+				return resp.OK{}
+			})
+			defer dst.Close()
+			defer close(release)
+			reply := tc.typ + " " + strconv.Itoa(Slot("key")) + " " + dst.Addr
+			conn := redirectConn(t, reply)
+			rc, err := RetryConn(conn, 3, 0)
+			require.NoError(t, err)
+			_, err = redis.DoWithTimeout(rc, 100*time.Millisecond, "GET", "key")
+			var timeout net.Error
+			require.ErrorAs(t, err, &timeout)
+			require.True(t, timeout.Timeout())
+			require.Len(t, received, 1)
+			_, err = redis.ReceiveWithTimeout(rc, time.Second)
+			require.Error(t, err)
+		})
+	}
+}
+
+func TestRetryConnAskFailed(t *testing.T) {
+	var commands int32
+	dst := redistest.StartMockServer(t, func(cmd string, _ ...string) interface{} {
+		atomic.AddInt32(&commands, 1)
+		return resp.Error("ERR " + cmd)
+	})
+	defer dst.Close()
+	conn := redirectConn(t, "ASK 1 "+dst.Addr)
+	rc, err := RetryConn(conn, 2, 0)
+	require.NoError(t, err)
+	_, err = rc.Do("INCR", "key")
+	require.EqualError(t, err, "ERR ASKING")
+	require.Equal(t, int32(1), atomic.LoadInt32(&commands))
+}
+
+func TestRetryConnAskTryAgain(t *testing.T) {
+	var mu sync.Mutex
+	var commands []string
+	dst := redistest.StartMockServer(t, func(cmd string, _ ...string) interface{} {
+		mu.Lock()
+		defer mu.Unlock()
+		commands = append(commands, cmd)
+		if len(commands) == 2 {
+			return resp.Error("TRYAGAIN")
+		}
+		return resp.OK{}
+	})
+	defer dst.Close()
+	conn := redirectConn(t, "ASK 1 "+dst.Addr)
+	rc, err := RetryConn(conn, 3, 0)
+	require.NoError(t, err)
+	_, err = rc.Do("GET", "key")
+	require.NoError(t, err)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"ASKING", "GET", "ASKING", "GET"}, commands)
+}

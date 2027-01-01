@@ -497,7 +497,7 @@ func TestInvalidRedirectAddress(t *testing.T) {
 	for _, addr := range []string{
 		"localhost", "localhost:", "localhost:0", "localhost:-1", "localhost:+1",
 		"[::1]:65536", "host:redis", "host:7:1", "[host]:7", "[::1:7", "[]:7",
-		"redis://host:7", "user@host:7", "host/path:7", "a..b:7", "?:7",
+		"redis://host:7", "user@host:7", "host/path:7", "a..b:7", "?:7", "127.0.0.256:7",
 	} {
 		require.Nil(t, ParseRedir(redis.Error("MOVED 1 "+addr)), addr)
 		require.Nil(t, ParseRedir(redis.Error("ASK 1 "+addr)), addr)
@@ -521,4 +521,45 @@ func TestDisallowedRedirect(t *testing.T) {
 		require.Equal(t, old, c.cluster.mapping[slot])
 		require.Equal(t, old[0], c.boundAddr)
 	}
+}
+
+type testKey struct{ calls int }
+
+func (k *testKey) RedisArg() interface{} {
+	k.calls++
+	return []byte("custom")
+}
+
+func TestKeyRoutingMatchesWire(t *testing.T) {
+	s := redistest.StartMockServer(t, func(_ string, args ...string) interface{} {
+		return args[0]
+	})
+	defer s.Close()
+	custom := &testKey{}
+	for _, tc := range []struct {
+		key  interface{}
+		wire string
+	}{
+		{12345, "12345"}, {int64(-9123), "-9123"}, {1.25, "1.25"}, {1e20, "1e+20"},
+		{true, "1"}, {false, "0"}, {nil, ""}, {[]byte("a\x00b"), "a\x00b"}, {custom, "custom"},
+	} {
+		// Only the correct slot has a route.
+		c := &Cluster{refreshing: true}
+		c.mapping[Slot(tc.wire)] = []string{s.Addr}
+		args := []interface{}{tc.key}
+		conn := c.Get()
+		got, err := redis.String(conn.Do("GET", args...))
+		require.NoError(t, err)
+		require.Equal(t, tc.wire, got)
+		require.NoError(t, conn.Close())
+		conn = c.Get()
+		require.NoError(t, conn.Send("GET", args...))
+		require.NoError(t, conn.Flush())
+		got, err = redis.String(conn.Receive())
+		require.NoError(t, err)
+		require.Equal(t, tc.wire, got)
+		require.NoError(t, conn.Close())
+		require.Equal(t, tc.key, args[0])
+	}
+	require.Equal(t, 2, custom.calls)
 }

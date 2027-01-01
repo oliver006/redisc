@@ -29,15 +29,21 @@ func validHostname(host string) bool {
 	if len(host) > 253 {
 		return false
 	}
+	hasNonDigit := false
 	for _, label := range strings.Split(host, ".") {
 		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 		for _, ch := range label {
-			if ch != '-' && ch != '_' && (ch < '0' || ch > '9') && (ch < 'A' || ch > 'Z') && (ch < 'a' || ch > 'z') {
+			switch {
+			case ch >= '0' && ch <= '9':
+			case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch == '-', ch == '_':
+				hasNonDigit = true
+			default:
 				return false
 			}
 		}
 	}
-	return true
+	// A dotted numeric address must have passed net.ParseIP.
+	return hasNonDigit
 }
