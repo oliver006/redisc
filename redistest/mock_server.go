@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mna/redisc/redistest/resp"
+	"github.com/oliver006/redisc/redistest/resp"
 	"github.com/stretchr/testify/require"
 )
 

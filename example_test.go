@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/gomodule/redigo/redis"
-	"github.com/mna/redisc"
+	"github.com/oliver006/redisc"
 )
 
 // Create and use a cluster.

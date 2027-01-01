@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/gomodule/redigo/redis"
-	"github.com/mna/redisc/redistest"
-	"github.com/mna/redisc/redistest/resp"
+	"github.com/oliver006/redisc/redistest"
+	"github.com/oliver006/redisc/redistest/resp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )

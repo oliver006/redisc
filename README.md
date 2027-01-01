@@ -1,5 +1,5 @@
-[![Go Reference](https://pkg.go.dev/badge/github.com/mna/redisc.svg)](https://pkg.go.dev/github.com/mna/redisc)
-[![Build Status](https://github.com/mna/redisc/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/mna/redisc/actions)
+[![Go Reference](https://pkg.go.dev/badge/github.com/oliver006/redisc.svg)](https://pkg.go.dev/github.com/oliver006/redisc)
+[![Build Status](https://github.com/oliver006/redisc/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/oliver006/redisc/actions)
 
 # redisc
 
@@ -7,7 +7,7 @@ Package redisc implements a redis cluster client built on top of the [redigo pac
 
 ## Installation
 
-    $ go get [-u] [-t] github.com/mna/redisc
+    $ go get github.com/oliver006/redisc@master
 
 ## Releases
 
@@ -84,7 +84,7 @@ There are a number of ways you can support the project:
 The [BSD 3-Clause license][bsd].
 
 [bsd]: http://opensource.org/licenses/BSD-3-Clause
-[godoc]: https://pkg.go.dev/github.com/mna/redisc
+[godoc]: https://pkg.go.dev/github.com/oliver006/redisc
 [redigo]: https://github.com/gomodule/redigo
 [oldredigo]: https://github.com/garyburd/redigo
 [rgc]: https://github.com/chasex/redis-go-cluster
