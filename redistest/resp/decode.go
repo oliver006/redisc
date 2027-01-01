@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 )
 
 var (
@@ -142,21 +143,19 @@ func decodeArray(r BytesReader) (Array, error) {
 		// Empty, but allocated, array
 		return Array{}, nil
 
-	case cnt < 0:
+	case cnt < 0 || cnt > 1<<20:
 		// Invalid length
 		return nil, ErrInvalidArray
 
 	default:
-		// Allocate the array
-		ar := make(Array, cnt)
-
-		// Decode each value
-		for i := 0; i < int(cnt); i++ {
+		// Grow only as elements arrive.
+		var ar Array
+		for i := int64(0); i < cnt; i++ {
 			val, err := decodeValue(r)
 			if err != nil {
 				return nil, err
 			}
-			ar[i] = val
+			ar = append(ar, val)
 		}
 		return ar, nil
 	}
@@ -175,74 +174,61 @@ func decodeBulkString(r BytesReader) (interface{}, error) {
 		// Special case to represent a nil bulk string
 		return nil, nil
 
-	case cnt < -1:
+	case cnt < -1 || cnt > 512<<20:
 		return nil, ErrInvalidBulkString
-
-	default:
-		// Then the string is cnt long, and bytes read is cnt+n+2 (for ending CRLF)
-		need := cnt + 2
-		got := 0
-		buf := make([]byte, need)
-		for {
-			nb, err := r.Read(buf[got:])
-			if err != nil {
-				return nil, err
-			}
-			got += nb
-			if int64(got) == need {
-				break
-			}
-		}
-		return string(buf[:got-2]), err
 	}
+
+	// Do not allocate the advertised length before reading the payload.
+	var buf bytes.Buffer
+	if _, err := io.CopyN(&buf, progressReader{r}, cnt+2); err != nil {
+		return nil, err
+	}
+	if !bytes.HasSuffix(buf.Bytes(), []byte("\r\n")) {
+		return nil, ErrMissingCRLF
+	}
+	return string(buf.Bytes()[:cnt]), nil
 }
 
-// decodeInteger decodes the byte slice as a singed 64bit integer. The
-// ':' prefix is assumed to be already consumed.
-func decodeInteger(r BytesReader) (val int64, err error) {
-	var cr bool
-	var sign int64 = 1
-	var n int
+type progressReader struct{ io.Reader }
 
-loop:
-	for {
+func (r progressReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n == 0 && err == nil {
+		return 0, io.ErrNoProgress
+	}
+	return n, err
+}
+
+// A signed 64-bit integer has at most 19 decimal digits and a sign.
+func decodeInteger(r BytesReader) (int64, error) {
+	var digits [20]byte
+	for n := 0; ; n++ {
 		ch, err := r.ReadByte()
 		if err != nil {
 			return 0, err
 		}
-		n++
-
-		switch ch {
-		case '\r':
-			cr = true
-			break loop
-
-		case '\n':
-			break loop
-
-		case '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
-			val = val*10 + int64(ch-'0')
-
-		case '-':
-			if n == 1 {
-				sign = -1
-				continue
+		if ch == '\r' {
+			end, err := r.ReadByte()
+			if err != nil {
+				return 0, err
 			}
-			fallthrough
-		default:
+			if end != '\n' {
+				return 0, ErrMissingCRLF
+			}
+			v, err := strconv.ParseInt(string(digits[:n]), 10, 64)
+			if err != nil {
+				return 0, ErrInvalidInteger
+			}
+			return v, nil
+		}
+		if ch == '\n' {
+			return 0, ErrMissingCRLF
+		}
+		if n == len(digits) {
 			return 0, ErrInvalidInteger
 		}
+		digits[n] = ch
 	}
-
-	if !cr {
-		return 0, ErrMissingCRLF
-	}
-	// Presume next byte was \n
-	_, err = r.ReadByte()
-	if err != nil {
-		return 0, err
-	}
-	return sign * val, nil
 }
 
 // decodeSimpleString decodes the byte slice as a SimpleString. The
@@ -252,10 +238,12 @@ func decodeSimpleString(r BytesReader) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Presume next byte was \n
-	_, err = r.ReadByte()
+	end, err := r.ReadByte()
 	if err != nil {
 		return nil, err
+	}
+	if end != '\n' {
+		return nil, ErrMissingCRLF
 	}
 	return string(v[:len(v)-1]), nil
 }

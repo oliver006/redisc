@@ -29,8 +29,27 @@ var decodeErrCases = []struct {
 	14: {[]byte("$-3\r\n"), nil, ErrInvalidBulkString},
 	15: {[]byte("*1\n:10\r\n"), Array(nil), ErrMissingCRLF},
 	16: {[]byte("*-3\r\n"), Array(nil), ErrInvalidArray},
-	17: {[]byte(":\r\n"), int64(0), nil},
-	18: {[]byte("$\r\n\r\n"), "", nil},
+	17: {[]byte(":\r\n"), int64(0), ErrInvalidInteger},
+	18: {[]byte("$\r\n\r\n"), nil, ErrInvalidInteger},
+	19: {[]byte(":9223372036854775808\r\n"), int64(0), ErrInvalidInteger},
+	20: {[]byte(":-9223372036854775809\r\n"), int64(0), ErrInvalidInteger},
+	21: {[]byte("$9223372036854775807\r\n"), nil, ErrInvalidBulkString},
+	22: {[]byte("*9223372036854775807\r\n"), Array(nil), ErrInvalidArray},
+	23: {[]byte("$18446744073709551616\r\n"), nil, ErrInvalidInteger},
+	24: {[]byte("$1\r\nxZZ"), nil, ErrMissingCRLF},
+	25: {[]byte(":12\rZ"), int64(0), ErrMissingCRLF},
+	26: {[]byte("+OK\rZ"), nil, ErrMissingCRLF},
+}
+
+type stalledReader struct{ *bytes.Buffer }
+
+func (stalledReader) Read([]byte) (int, error) { return 0, nil }
+
+func TestDecodeStalledReader(t *testing.T) {
+	_, err := Decode(stalledReader{bytes.NewBufferString("$1\r\n")})
+	if err != io.ErrNoProgress {
+		t.Fatalf("expected io.ErrNoProgress, got %v", err)
+	}
 }
 
 var decodeValidCases = []struct {
@@ -61,6 +80,8 @@ var decodeValidCases = []struct {
 	19: {[]byte("*5\r\n+string\r\n-error\r\n:-2345\r\n$4\r\nallo\r\n*2\r\n$0\r\n\r\n$-1\r\n"),
 		Array{"string", "error", int64(-2345), "allo",
 			Array{"", nil}}, nil},
+	20: {[]byte(":9223372036854775807\r\n"), int64(9223372036854775807), nil},
+	21: {[]byte(":-9223372036854775808\r\n"), int64(-9223372036854775808), nil},
 }
 
 var decodeRequestCases = []struct {

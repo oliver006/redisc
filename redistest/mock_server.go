@@ -87,9 +87,15 @@ func (s *MockServer) serve() {
 func (s *MockServer) serveConn(c net.Conn) {
 	defer s.wg.Done()
 
+	defer c.Close()
+	finished := make(chan struct{})
+	defer close(finished)
 	go func() {
-		<-s.done
-		c.Close()
+		select {
+		case <-s.done:
+			c.Close()
+		case <-finished:
+		}
 	}()
 
 	br := bufio.NewReader(c)
@@ -103,7 +109,7 @@ func (s *MockServer) serveConn(c net.Conn) {
 		// Handle the response
 		v := s.h(ar[0], ar[1:]...)
 		if err := resp.Encode(c, v); err != nil {
-			panic(err)
+			return
 		}
 	}
 }
