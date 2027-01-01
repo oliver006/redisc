@@ -24,17 +24,11 @@ jobs:
           redis-version: latest
           auto-start: 'false'
 
-      # The integration tests start their own redis-server processes.
-      - name: Use Valkey for integration tests
-        if: matrix.server == 'valkey'
-        run: |
-          ln -s "$(command -v valkey-server)" "$RUNNER_TEMP/redis-server"
-          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-
       - name: Test
         run: |
-          redis-server --version
-          go test -race -cover -v ./...
+          redis-server --version | grep -i '^${{ matrix.server }} server '
+          redis-cli --version
+          go test -count=1 -race -cover -v ./...
 
       - name: Lint
         if: matrix.server == 'redis'
