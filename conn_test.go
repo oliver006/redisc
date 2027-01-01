@@ -482,7 +482,7 @@ func TestRedirectHost(t *testing.T) {
 		{"source.example:19000", ":19002", "source.example:19002"},
 		{"source.example:19000", "other.example:19002", "other.example:19002"},
 	} {
-		c := &Conn{boundAddr: tc.source}
+		c := &Conn{cluster: &Cluster{}, boundAddr: tc.source}
 		for _, typ := range []string{"MOVED", "ASK"} {
 			err := redis.Error(typ + " 12182 " + tc.target)
 			re := c.parseRedir(err)
@@ -490,5 +490,35 @@ func TestRedirectHost(t *testing.T) {
 			assert.Equal(t, tc.want, re.Addr, "%s from %s", err, tc.source)
 			assert.Equal(t, err.Error(), re.Error())
 		}
+	}
+}
+
+func TestInvalidRedirectAddress(t *testing.T) {
+	for _, addr := range []string{
+		"localhost", "localhost:", "localhost:0", "localhost:-1", "localhost:+1",
+		"[::1]:65536", "host:redis", "host:7:1", "[host]:7", "[::1:7", "[]:7",
+		"redis://host:7", "user@host:7", "host/path:7", "a..b:7", "?:7",
+	} {
+		require.Nil(t, ParseRedir(redis.Error("MOVED 1 "+addr)), addr)
+		require.Nil(t, ParseRedir(redis.Error("ASK 1 "+addr)), addr)
+	}
+}
+
+func TestDisallowedRedirect(t *testing.T) {
+	for _, typ := range []string{"MOVED", "ASK"} {
+		slot := Slot("key")
+		reply := typ + " " + strconv.Itoa(slot) + " :7000"
+		c := redirectConn(t, reply)
+		old := c.cluster.mapping[slot]
+		c.cluster.AllowNode = func(addr string) bool {
+			require.Equal(t, "127.0.0.1:7000", addr)
+			return false
+		}
+		rc, err := RetryConn(c, 2, 0)
+		require.NoError(t, err)
+		_, err = rc.Do("GET", "key")
+		require.Equal(t, redis.Error(reply), err)
+		require.Equal(t, old, c.cluster.mapping[slot])
+		require.Equal(t, old[0], c.boundAddr)
 	}
 }

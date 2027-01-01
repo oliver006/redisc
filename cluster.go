@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math/rand"
 	"net"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +39,11 @@ type Cluster struct {
 	// StartupNodes is the list of initial nodes that make up the cluster. The
 	// values are expected as "address:port" (e.g.: "127.0.0.1:6379").
 	StartupNodes []string
+
+	// AllowNode optionally restricts addresses learned from CLUSTER SLOTS,
+	// MOVED and ASK. It receives a host:port and must be safe for concurrent
+	// use. StartupNodes are trusted. By default any valid address is allowed.
+	AllowNode func(address string) bool
 
 	// DialOptions is the list of options to set on each new connection.
 	DialOptions []redis.DialOption
@@ -105,7 +109,6 @@ func (c *Cluster) Refresh() error {
 
 func (c *Cluster) refresh(bg bool) error {
 	var errMsgs []string
-	var oldm, newm [HashSlots][]string
 
 	// get master nodes first
 	addrs, _ := c.getNodeAddrs(false)
@@ -124,56 +127,22 @@ func (c *Cluster) refresh(bg bool) error {
 			continue
 		}
 
-		// succeeded, save as mapping
+		// Publish only a complete, validated reply. Unassigned slots must
+		// not retain routes to nodes that disappeared from the cluster.
 		c.mu.Lock()
-
-		oldm = c.mapping
-		// mark all current nodes as false
-		for k := range c.masters {
-			c.masters[k] = false
-		}
-		for k := range c.replicas {
-			c.replicas[k] = false
-		}
-
-		for _, sm := range m {
-			for i, node := range sm.nodes {
-				if node != "" {
-					target := c.masters
-					if i > 0 {
-						target = c.replicas
-					}
-					target[node] = true
-				}
-			}
-			for ix := sm.start; ix <= sm.end; ix++ {
-				c.mapping[ix] = sm.nodes
+		old := c.mapping
+		c.mapping, c.masters, c.replicas = m.mapping, m.masters, m.replicas
+		for addr, pool := range c.pools {
+			if !c.masters[addr] && !c.replicas[addr] {
+				pool.Close()
+				delete(c.pools, addr)
 			}
 		}
-
-		// remove all nodes that are gone from the cluster
-		for _, nodes := range []map[string]bool{c.masters, c.replicas} {
-			for k, ok := range nodes {
-				if !ok {
-					delete(nodes, k)
-
-					// close and remove all existing pools for removed nodes
-					if p := c.pools[k]; p != nil {
-						// Pool.Close always returns nil
-						p.Close()
-						delete(c.pools, k)
-					}
-				}
-			}
-		}
-
-		// mark that no refresh is needed until another MOVED
 		c.refreshing = false
-		newm = c.mapping
 		c.mu.Unlock()
 
 		if c.LayoutRefresh != nil {
-			c.LayoutRefresh(oldm, newm)
+			c.LayoutRefresh(old, m.mapping)
 		}
 
 		return nil
@@ -225,12 +194,12 @@ func (c *Cluster) needsRefresh(re *RedirError) {
 	}
 }
 
-type slotMapping struct {
-	start, end int
-	nodes      []string // master is always at [0]
+type clusterLayout struct {
+	mapping           [HashSlots][]string
+	masters, replicas map[string]bool
 }
 
-func (c *Cluster) getClusterSlots(addr string) ([]slotMapping, error) {
+func (c *Cluster) getClusterSlots(addr string) (*clusterLayout, error) {
 	conn, err := c.getConnForAddr(addr, false)
 	if err != nil {
 		return nil, err
@@ -241,48 +210,59 @@ func (c *Cluster) getClusterSlots(addr string) ([]slotMapping, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(vals) == 0 {
+		return nil, errors.New("redisc: empty CLUSTER SLOTS reply")
+	}
 
-	m := make([]slotMapping, 0, len(vals))
-	for len(vals) > 0 {
-		var slotRange []interface{}
-		vals, err = redis.Scan(vals, &slotRange)
+	m := &clusterLayout{masters: make(map[string]bool), replicas: make(map[string]bool)}
+	for _, val := range vals {
+		slotRange, err := redis.Values(val, nil)
 		if err != nil {
 			return nil, err
 		}
-
-		var start, end int
-		slotRange, err = redis.Scan(slotRange, &start, &end)
-		if err != nil {
-			return nil, err
-		}
-		if start < 0 || start > end || end >= HashSlots {
+		// Scan leaves the destination unchanged for a null field.
+		start, end := -1, -1
+		nodes, err := redis.Scan(slotRange, &start, &end)
+		if err != nil || start < 0 || start > end || end >= HashSlots || len(nodes) == 0 {
 			return nil, errors.New("redisc: invalid slot range in CLUSTER SLOTS reply")
 		}
 
-		sm := slotMapping{start: start, end: end}
-		// store the master address and all replicas
-		for len(slotRange) > 0 {
-			var nodes []interface{}
-			slotRange, err = redis.Scan(slotRange, &nodes)
+		addrs := make([]string, 0, len(nodes))
+		for i, node := range nodes {
+			fields, err := redis.Values(node, nil)
 			if err != nil {
 				return nil, err
 			}
-
-			var addr string
+			var host string
 			var port int
-			if _, err = redis.Scan(nodes, &addr, &port); err != nil {
+			if _, err := redis.Scan(fields, &host, &port); err != nil {
 				return nil, err
 			}
-			// JoinHostPort expects an unbracketed IPv6 address.
-			if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
-				addr = addr[1 : len(addr)-1]
+			if host == "" {
+				// A null or empty endpoint refers to the responding host.
+				host, _, err = net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
 			}
-			sm.nodes = append(sm.nodes, net.JoinHostPort(addr, strconv.Itoa(port)))
+			address, ok := nodeAddress(host, port)
+			if !ok || (c.AllowNode != nil && !c.AllowNode(address)) {
+				return nil, errors.New("redisc: invalid or disallowed node in CLUSTER SLOTS reply")
+			}
+			if i == 0 {
+				m.masters[address] = true
+			} else {
+				m.replicas[address] = true
+			}
+			addrs = append(addrs, address)
 		}
-
-		m = append(m, sm)
+		for slot := start; slot <= end; slot++ {
+			if m.mapping[slot] != nil {
+				return nil, errors.New("redisc: overlapping ranges in CLUSTER SLOTS reply")
+			}
+			m.mapping[slot] = addrs
+		}
 	}
-
 	return m, nil
 }
 

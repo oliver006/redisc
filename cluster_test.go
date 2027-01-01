@@ -2,6 +2,7 @@ package redisc
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1088,4 +1089,58 @@ func runCommands(t *testing.T, c *Cluster, cmds []redisCmd, wg *sync.WaitGroup) 
 		}
 		require.NoError(t, conn.Close(), "Close")
 	}
+}
+
+func TestRefreshPreservesLastGoodLayout(t *testing.T) {
+	// Return the listening port with a null host to exercise host inheritance.
+	replies := make(chan resp.Array, 1)
+	server := redistest.StartMockServer(t, func(cmd string, _ ...string) interface{} {
+		if cmd == "PING" {
+			return resp.Pong{}
+		}
+		return <-replies
+	})
+	defer server.Close()
+	addr := "127.0.0.1" + server.Addr
+	port, err := strconv.Atoi(server.Addr[1:])
+	require.NoError(t, err)
+	primary := resp.Array{nil, int64(port)}
+	replica := resp.Array{"replica.example", int64(7000)}
+	first := resp.Array{int64(0), int64(10), primary, replica}
+	c := &Cluster{
+		StartupNodes: []string{addr},
+		CreatePool:   createPool,
+		AllowNode:    func(s string) bool { return s == addr || s == "replica.example:7000" },
+	}
+	defer c.Close()
+	replies <- resp.Array{first}
+	require.NoError(t, c.Refresh())
+	pool := c.pools[addr]
+	require.NotNil(t, pool)
+
+	for _, bad := range []resp.Array{
+		{},
+		{resp.Array{int64(0), int64(1)}},
+		{resp.Array{nil, int64(1), primary}},
+		{resp.Array{int64(0), int64(1), nil}},
+		{resp.Array{int64(0), int64(1), resp.Array{"?", int64(7000)}}},
+		{resp.Array{int64(0), int64(1), resp.Array{nil, int64(65536)}}},
+		{resp.Array{int64(0), int64(1), resp.Array{"other.example", int64(7000)}}},
+		{first, resp.Array{int64(10), int64(20), primary}},
+	} {
+		replies <- bad
+		require.Error(t, c.Refresh())
+		require.Equal(t, []string{addr, "replica.example:7000"}, c.mapping[10])
+		require.True(t, c.masters[addr])
+		require.True(t, c.replicas["replica.example:7000"])
+		require.Same(t, pool, c.pools[addr])
+		require.False(t, c.refreshing)
+	}
+
+	// An unassigned slot must not keep its previous owner after success.
+	replies <- resp.Array{resp.Array{int64(0), int64(0), primary}}
+	require.NoError(t, c.Refresh())
+	require.Equal(t, []string{addr}, c.mapping[0])
+	require.Nil(t, c.mapping[10])
+	require.Empty(t, c.replicas)
 }

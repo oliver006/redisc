@@ -169,6 +169,12 @@
 // its mapping of slots to nodes automatically by keeping track of
 // MOVED replies.
 //
+// By default the cluster trusts nodes to advertise valid IP addresses or
+// hostnames on any TCP port. Set Cluster.AllowNode before use to restrict
+// which advertised addresses can enter the layout or receive retries.
+// A denied redirect returns the original Redis error. A denied node in
+// CLUSTER SLOTS invalidates that reply and Refresh tries the next node.
+//
 // # Concurrency
 //
 // The concurrency model is similar to that of the redigo package:

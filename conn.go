@@ -93,7 +93,7 @@ func IsCrossSlot(err error) bool {
 }
 
 // ParseRedir returns a RedirError for a MOVED or ASK error with a valid
-// slot number. It returns nil otherwise.
+// slot and node address. It returns nil otherwise.
 func ParseRedir(err error) *RedirError {
 	re, ok := err.(redis.Error)
 	if !ok {
@@ -103,18 +103,25 @@ func ParseRedir(err error) *RedirError {
 	if len(parts) != 3 || (parts[0] != "MOVED" && parts[0] != "ASK") {
 		return nil
 	}
-	slot, err := strconv.Atoi(parts[1])
-	if err != nil || slot < 0 || slot >= HashSlots {
+	slot, err := strconv.ParseUint(parts[1], 10, 16)
+	if err != nil || slot >= HashSlots {
 		return nil
 	}
-	// Redis sends IPv6 literals without brackets in MOVED and ASK replies.
-	addr := parts[2]
-	if i := strings.LastIndexByte(addr, ':'); i > 0 && net.ParseIP(addr[:i]) != nil {
-		addr = net.JoinHostPort(addr[:i], addr[i+1:])
+	i := strings.LastIndexByte(parts[2], ':')
+	if i < 0 {
+		return nil
+	}
+	port, err := strconv.ParseUint(parts[2][i+1:], 10, 16)
+	if err != nil {
+		return nil
+	}
+	addr, ok := nodeAddress(parts[2][:i], int(port))
+	if !ok {
+		return nil
 	}
 	return &RedirError{
 		Type:    parts[0],
-		NewSlot: slot,
+		NewSlot: int(slot),
 		Addr:    addr,
 		raw:     re.Error(),
 	}
@@ -122,14 +129,21 @@ func ParseRedir(err error) *RedirError {
 
 func (c *Conn) parseRedir(err error) *RedirError {
 	re := ParseRedir(err)
+	if re == nil {
+		return nil
+	}
 	// An empty host refers to the node that sent the redirect.
-	if re != nil && strings.HasPrefix(re.Addr, ":") && strings.Count(re.Addr, ":") == 1 {
+	if strings.HasPrefix(re.Addr, ":") {
 		c.mu.Lock()
 		host, _, err := net.SplitHostPort(c.boundAddr)
 		c.mu.Unlock()
-		if err == nil {
-			re.Addr = net.JoinHostPort(host, re.Addr[1:])
+		if err != nil {
+			return nil
 		}
+		re.Addr = net.JoinHostPort(host, re.Addr[1:])
+	}
+	if c.cluster.AllowNode != nil && !c.cluster.AllowNode(re.Addr) {
+		return nil
 	}
 	return re
 }
