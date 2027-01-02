@@ -157,12 +157,16 @@ func (c *Conn) parseRedir(err error) *RedirError {
 // random node if slot is -1, iff the connection is not broken and is not
 // already bound. It returns the redis conn, true if it successfully bound to
 // this slot, or any error.
-func (c *Conn) bind(slot int) (rc redis.Conn, ok bool, err error) {
+func (c *Conn) bind(slot int, explicit bool) (rc redis.Conn, ok bool, err error) {
 	c.mu.Lock()
 	rc, err = c.rc, c.err
 	if err == nil {
 		if rc == nil {
-			conn, addr, err2 := c.cluster.getConn(slot, c.forceDial, c.readOnly)
+			get := c.cluster.getConn
+			if explicit && slot >= 0 {
+				get = c.cluster.getConnForSlot
+			}
+			conn, addr, err2 := get(slot, c.forceDial, c.readOnly)
 			if err2 != nil {
 				err = err2
 			} else {
@@ -266,7 +270,13 @@ func (c *Conn) Bind(keys ...string) error {
 		slot = ks
 	}
 
-	_, ok, err := c.bind(slot)
+	_, ok, err := c.bind(slot, true)
+	if err == errNoNodeForSlot {
+		if err := c.cluster.Refresh(); err != nil {
+			return fmt.Errorf("redisc: failed to get a connection for slot %d: %w", slot, err)
+		}
+		_, ok, err = c.bind(slot, true)
+	}
 	if err != nil {
 		return err
 	}
@@ -349,7 +359,7 @@ func (c *Conn) do(timeout time.Duration, retry bool, cmd string, args []interfac
 		}
 	}
 
-	rc, _, err := c.bind(cmdSlot(cmd, args))
+	rc, _, err := c.bind(cmdSlot(cmd, args), false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -409,7 +419,7 @@ func (c *Conn) Send(cmd string, args ...interface{}) error {
 	if err != nil {
 		return err
 	}
-	rc, _, err := c.bind(cmdSlot(cmd, args))
+	rc, _, err := c.bind(cmdSlot(cmd, args), false)
 	if err != nil {
 		return err
 	}
@@ -449,7 +459,7 @@ func (c *Conn) Receive() (interface{}, error) {
 // The timeout overrides the read timeout set when dialing the connection (in
 // the DialOptions of the Cluster).
 func (c *Conn) ReceiveWithTimeout(timeout time.Duration) (v interface{}, err error) {
-	rc, _, err := c.bind(-1)
+	rc, _, err := c.bind(-1, false)
 	if err != nil {
 		return nil, err
 	}

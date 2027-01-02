@@ -147,12 +147,10 @@ func testWithReplicaBindEmptySlot(t *testing.T, c *Cluster) {
 	conn := c.Get()
 	defer conn.Close()
 
-	// key "a" is not in node at [0], so will generate a refresh and connect
-	// to a random node (to node at [0]).
-	assert.NoError(t, conn.(*Conn).Bind("a"), "Bind to missing slot")
-	if _, err := conn.Do("GET", "a"); assert.Error(t, err, "GET") {
-		assert.Contains(t, err.Error(), "MOVED", "MOVED error")
-	}
+	// The startup node does not own this slot. Bind must first discover it.
+	require.NoError(t, BindConn(conn, "a"))
+	_, err := conn.Do("GET", "a")
+	require.NoError(t, err)
 
 	waitForClusterRefresh(c, func() {
 		for i, v := range c.mapping {
@@ -591,4 +589,22 @@ func TestKeyRoutingMatchesWire(t *testing.T) {
 		require.Equal(t, tc.key, args[0])
 	}
 	require.Equal(t, 2, custom.calls)
+}
+
+func TestBindUnavailableOwner(t *testing.T) {
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} { return resp.OK{} })
+	defer s.Close()
+	c := &Cluster{StartupNodes: []string{s.Addr}, CreatePool: func(addr string, opts ...redis.DialOption) (*redis.Pool, error) {
+		if addr != s.Addr {
+			return nil, io.EOF
+		}
+		return createPool(addr, opts...)
+	}}
+	defer c.Close()
+	c.mapping[Slot("key")] = []string{"unavailable:7000"}
+	conn := c.Get().(*Conn)
+	defer conn.Close()
+	require.ErrorIs(t, conn.Bind("key"), io.EOF)
+	require.Empty(t, conn.boundAddr)
+	require.NoError(t, conn.Bind())
 }
