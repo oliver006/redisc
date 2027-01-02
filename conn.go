@@ -78,8 +78,8 @@ func (e *RedirError) Error() string {
 }
 
 func isRedisErr(err error, typ string) bool {
-	re, ok := err.(redis.Error)
-	if !ok {
+	var re redis.Error
+	if !errors.As(err, &re) {
 		return false
 	}
 	parts := strings.Fields(re.Error())
@@ -102,8 +102,8 @@ func IsCrossSlot(err error) bool {
 // ParseRedir returns a RedirError for a MOVED or ASK error with a valid
 // slot and node address. It returns nil otherwise.
 func ParseRedir(err error) *RedirError {
-	re, ok := err.(redis.Error)
-	if !ok {
+	var re redis.Error
+	if !errors.As(err, &re) {
 		return nil
 	}
 	parts := strings.Fields(re.Error())
@@ -457,6 +457,9 @@ func doBounded(ctx context.Context, conn redis.Conn, cmd string, args ...interfa
 }
 
 func (c *Conn) handleRedirect(err error) *RedirError {
+	if err == nil {
+		return nil
+	}
 	re := c.parseRedir(err)
 	if re != nil && re.Type == "MOVED" {
 		c.cluster.needsRefresh(re)

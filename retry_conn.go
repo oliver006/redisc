@@ -2,6 +2,7 @@ package redisc
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -83,7 +84,7 @@ func (rc *retryConn) do(timeout time.Duration, cmd string, args ...interface{}) 
 			return v, err
 		}
 		if attempt >= rc.maxAttempts {
-			return nil, errors.New("redisc: too many attempts")
+			return nil, fmt.Errorf("redisc: too many attempts: %w", err)
 		}
 		if re == nil {
 			time.Sleep(rc.tryAgainDelay)

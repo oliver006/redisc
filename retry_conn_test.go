@@ -427,7 +427,9 @@ func TestRetryConnAttemptLimit(t *testing.T) {
 		rc, err := RetryConn(c.Get(), max, 0)
 		require.NoError(t, err)
 		_, err = rc.Do("PING")
-		require.EqualError(t, err, "redisc: too many attempts")
+		require.ErrorContains(t, err, "redisc: too many attempts")
+		require.True(t, IsTryAgain(err))
+		require.ErrorIs(t, err, redis.Error("TRYAGAIN"))
 		require.NoError(t, rc.Close())
 		if max < 1 {
 			max = 1
@@ -676,5 +678,19 @@ func TestRetryTimeoutOnlyWrapper(t *testing.T) {
 			require.ErrorIs(t, err, errUnbounded)
 		}
 		require.NoError(t, c.cluster.Close())
+	}
+}
+
+func TestRetryExhaustedRedirect(t *testing.T) {
+	for _, kind := range []string{"ASK", "MOVED"} {
+		reply := kind + " 123 localhost:6380"
+		rc, err := RetryConn(redirectConn(t, reply), 1, 0)
+		require.NoError(t, err)
+		_, err = rc.Do("GET", "key")
+		require.ErrorIs(t, err, redis.Error(reply))
+		re := ParseRedir(err)
+		require.NotNil(t, re)
+		require.Equal(t, 123, re.NewSlot)
+		require.Equal(t, "localhost:6380", re.Addr)
 	}
 }
