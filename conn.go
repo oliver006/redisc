@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gomodule/redigo/redis"
+	"github.com/oliver006/redigo/redis"
 )
 
 var _ redis.ConnWithTimeout = (*Conn)(nil)

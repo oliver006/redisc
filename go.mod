@@ -3,7 +3,7 @@ module github.com/oliver006/redisc
 go 1.17
 
 require (
-	github.com/gomodule/redigo v1.9.3
+	github.com/oliver006/redigo v0.0.0-20270101190856-53679f94f7d0
 	github.com/stretchr/testify v1.8.4
 )
 
