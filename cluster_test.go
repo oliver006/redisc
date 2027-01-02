@@ -1425,3 +1425,24 @@ func TestSharedPoolFactory(t *testing.T) {
 	require.NoError(t, <-done)
 	require.NoError(t, get())
 }
+
+func TestCloseDuringDiscovery(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} {
+		close(started)
+		<-release
+		return slotsReply("127.0.0.1:6380")
+	})
+	defer s.Close()
+	c := &Cluster{StartupNodes: []string{s.Addr}, LayoutRefresh: func(_, _ [HashSlots][]string) {
+		t.Error("published a closed layout")
+	}}
+	done := make(chan error, 1)
+	go func() { done <- c.Refresh() }()
+	<-started
+	require.NoError(t, c.Close())
+	close(release)
+	require.ErrorContains(t, <-done, "redisc: closed")
+	require.Nil(t, c.mapping[0])
+	require.False(t, c.refreshing)
+}

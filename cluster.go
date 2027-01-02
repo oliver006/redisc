@@ -111,51 +111,54 @@ func (c *Cluster) refresh(bg bool) error {
 	err := c.err
 	c.refreshing = err == nil
 	c.mu.Unlock()
+	var m *clusterLayout
 	if err == nil {
-		var m *clusterLayout
 		m, err = c.discover()
-		if err == nil {
-			c.mu.Lock()
-			// A MOVED can arrive after the server generated its reply.
-			// Keep replicas when both sources agree on the owner.
-			for slot, addr := range c.moved {
-				if route := m.mapping[slot]; len(route) == 0 || route[0] != addr {
-					m.mapping[slot] = []string{addr}
-					m.masters[addr] = true
-					delete(m.replicas, addr)
-				}
-			}
-			c.moved = nil
-			old := c.mapping
-			c.mapping, c.masters, c.replicas = m.mapping, m.masters, m.replicas
-			var retired []*redis.Pool
-			for addr, pool := range c.pools {
-				if !c.masters[addr] && !c.replicas[addr] {
-					retired = append(retired, pool)
-					delete(c.pools, addr)
-				}
-			}
-			c.refreshing, c.refreshFailed = false, false
-			c.mu.Unlock()
-			c.refreshMu.Unlock()
-			for _, pool := range retired {
-				pool.Close()
-			}
-			if c.LayoutRefresh != nil {
-				c.LayoutRefresh(copyLayout(old), copyLayout(m.mapping))
-			}
-			return nil
+	}
+
+	c.mu.Lock()
+	if c.err != nil {
+		err = c.err
+	}
+	c.refreshing, c.refreshFailed = false, err != nil
+	if err != nil {
+		c.moved = nil
+		c.mu.Unlock()
+		c.refreshMu.Unlock()
+		if bg && c.BgError != nil {
+			c.BgError(ClusterRefresh, err)
+		}
+		return err
+	}
+
+	// A MOVED can arrive after the server generated its reply.
+	// Keep replicas when both sources agree on the owner.
+	for slot, addr := range c.moved {
+		if route := m.mapping[slot]; len(route) == 0 || route[0] != addr {
+			m.mapping[slot] = []string{addr}
+			m.masters[addr] = true
+			delete(m.replicas, addr)
 		}
 	}
-	c.mu.Lock()
 	c.moved = nil
-	c.refreshing, c.refreshFailed = false, true
+	old := c.mapping
+	c.mapping, c.masters, c.replicas = m.mapping, m.masters, m.replicas
+	var retired []*redis.Pool
+	for addr, pool := range c.pools {
+		if !c.masters[addr] && !c.replicas[addr] {
+			retired = append(retired, pool)
+			delete(c.pools, addr)
+		}
+	}
 	c.mu.Unlock()
 	c.refreshMu.Unlock()
-	if bg && c.BgError != nil {
-		c.BgError(ClusterRefresh, err)
+	for _, pool := range retired {
+		pool.Close()
 	}
-	return err
+	if c.LayoutRefresh != nil {
+		c.LayoutRefresh(copyLayout(old), copyLayout(m.mapping))
+	}
+	return nil
 }
 
 // Copy the addresses too. Ranges in the live map share their backing slices.
@@ -195,6 +198,9 @@ func (c *Cluster) needsRefresh(re *RedirError) {
 	defer c.mu.Unlock()
 
 	if re != nil {
+		if c.err != nil {
+			return
+		}
 		// update the mapping only if the address has changed, so that if a
 		// READONLY replica read returns a MOVED to a master, it doesn't overwrite
 		// that slot's replicas by setting just the master (i.e. this is not a
