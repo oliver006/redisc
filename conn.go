@@ -180,25 +180,42 @@ func (c *Conn) bind(slot int, explicit bool) (rc redis.Conn, ok bool, err error)
 	return rc, ok, err
 }
 
-// Resolve a custom key once. Redigo encodes named types by their
-// underlying value and ignores String methods. Use the same bytes for
-// routing and for every attempt without modifying the caller's slice.
+// Normalize the routing key and freeze custom arguments without changing
+// the caller's slice. Redigo ignores String methods on named scalar types.
 func commandArgs(args []interface{}) ([]interface{}, error) {
-	if len(args) == 0 {
-		return args, nil
-	}
-	switch args[0].(type) {
-	case string, []byte, int, int64, float64, bool:
-		return args, nil
-	}
-
-	v := reflect.ValueOf(args[0])
-	if key, ok := args[0].(redis.Argument); ok {
-		if v.Kind() == reflect.Ptr && v.IsNil() { //nolint:govet // reflect.Pointer requires Go 1.18.
-			return nil, errors.New("redisc: nil key argument")
+	var converted []interface{}
+	for i, arg := range args {
+		switch arg.(type) {
+		case string, []byte, int, int64, float64, bool:
+			continue
 		}
-		v = reflect.ValueOf(key.RedisArg())
+		custom, ok := arg.(redis.Argument)
+		if i != 0 && !ok {
+			continue // let Redigo handle ordinary values
+		}
+		v := reflect.ValueOf(arg)
+		if ok {
+			if v.Kind() == reflect.Ptr && v.IsNil() { //nolint:govet // reflect.Pointer requires Go 1.18.
+				return nil, fmt.Errorf("redisc: nil key or argument at index %d", i)
+			}
+			v = reflect.ValueOf(custom.RedisArg())
+		}
+		value := wireArg(v)
+		if value == nil {
+			return nil, fmt.Errorf("redisc: unsupported key or argument at index %d of type %T", i, arg)
+		}
+		if converted == nil {
+			converted = append([]interface{}(nil), args...)
+		}
+		converted[i] = value
 	}
+	if converted != nil {
+		return converted, nil
+	}
+	return args, nil
+}
+
+func wireArg(v reflect.Value) interface{} {
 	var key interface{}
 	switch v.Kind() {
 	case reflect.String:
@@ -216,12 +233,7 @@ func commandArgs(args []interface{}) ([]interface{}, error) {
 			key = v.Bytes()
 		}
 	}
-	if key == nil {
-		return nil, fmt.Errorf("redisc: unsupported key type %T", args[0])
-	}
-	args = append([]interface{}(nil), args...)
-	args[0] = key
-	return args, nil
+	return key
 }
 
 func cmdSlot(_ string, args []interface{}) int {

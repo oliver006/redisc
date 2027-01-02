@@ -624,3 +624,26 @@ func TestRedirectReleasesPoolSlot(t *testing.T) {
 	_, err := rc.Do("GET", "k")
 	require.NoError(t, err)
 }
+
+type incrementingArg int
+
+func (n *incrementingArg) RedisArg() interface{} { *n++; return int(*n) }
+
+func TestRetryCustomValue(t *testing.T) {
+	dst := redistest.StartMockServer(t, func(cmd string, args ...string) interface{} {
+		if cmd == "ASKING" {
+			return resp.OK{}
+		}
+		return args[1]
+	})
+	defer dst.Close()
+	rc, err := RetryConn(redirectConn(t, "ASK 1 "+dst.Addr), 2, 0)
+	require.NoError(t, err)
+	var value incrementingArg
+	args := []interface{}{"key", &value}
+	v, err := redis.String(rc.Do("SET", args...))
+	require.NoError(t, err)
+	require.Equal(t, "1", v)
+	require.Equal(t, incrementingArg(1), value)
+	require.Same(t, &value, args[1])
+}
