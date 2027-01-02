@@ -2,6 +2,7 @@ package redisc
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/oliver006/redigo/redis"
@@ -14,6 +15,8 @@ var errPending = errors.New("redisc: drain pipeline replies before retrying")
 // RetryConn wraps a *Conn and automatically follows MOVED and ASK replies
 // and retries TRYAGAIN errors. It supports Do, DoWithTimeout, Close and Err.
 // Pipelining is unsupported. Bind to the correct slot before WATCH or MULTI.
+// Bind before EVAL, EVALSHA and FCALL. These can return cluster-like errors
+// after writing data and are never automatically replayed.
 // During a transaction, errors are returned without retrying individual commands.
 //
 // maxAtt includes the initial command. Values less than one allow one
@@ -55,7 +58,7 @@ func (rc *retryConn) DoWithTimeout(timeout time.Duration, cmd string, args ...in
 	if err != nil {
 		return nil, err
 	}
-	if rc.c.multi || rc.c.watching {
+	if rc.c.multi || rc.c.watching || writableScript(cmd) {
 		v, _, err := rc.c.do(timeout, false, cmd, args)
 		return v, err
 	}
@@ -84,6 +87,14 @@ func (rc *retryConn) DoWithTimeout(timeout time.Duration, cmd string, args ...in
 			return nil, err
 		}
 	}
+}
+
+func writableScript(cmd string) bool {
+	switch strings.ToUpper(cmd) {
+	case "EVAL", "EVALSHA", "FCALL":
+		return true
+	}
+	return false
 }
 
 func (rc *retryConn) redirect(re *RedirError) error {

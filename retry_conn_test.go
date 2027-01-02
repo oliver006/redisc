@@ -577,3 +577,23 @@ func TestRetryPending(t *testing.T) {
 	_, err = RetryConn(c, 2, 0)
 	require.NoError(t, err)
 }
+
+func TestRetryWritableScript(t *testing.T) {
+	for _, cmd := range []string{"eval", "EVALSHA", "FCALL"} {
+		var calls int32
+		s := redistest.StartMockServer(t, func(string, ...string) interface{} {
+			atomic.AddInt32(&calls, 1)
+			return resp.Error("TRYAGAIN application error")
+		})
+		t.Cleanup(s.Close)
+		c := &Cluster{StartupNodes: []string{s.Addr}}
+		conn := c.Get()
+		t.Cleanup(func() { conn.Close() })
+		require.NoError(t, BindConn(conn))
+		rc, err := RetryConn(conn, 4, 0)
+		require.NoError(t, err)
+		_, err = rc.Do(cmd, "script", 0)
+		require.True(t, IsTryAgain(err))
+		require.Equal(t, int32(1), atomic.LoadInt32(&calls))
+	}
+}

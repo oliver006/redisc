@@ -164,7 +164,10 @@
 // can succeed. That means pipelining is not supported, and only a single
 // command can be executed at a time, but it will automatically handle
 // MOVED and ASK replies, as well as TRYAGAIN errors. Call
-// redis.DoWithTimeout to set a read timeout for each attempt. Set dial
+// BindConn before WATCH, MULTI, EVAL, EVALSHA or FCALL. While watching
+// or in a transaction, and for writable scripts and functions, errors are
+// returned directly. The caller must decide whether it is safe to retry.
+// Use redis.DoWithTimeout to set a read timeout for each attempt. Set dial
 // options for connection and write timeouts and Cluster.PoolWaitTime to
 // limit the wait for a pooled connection.
 //
