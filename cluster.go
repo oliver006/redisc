@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gomodule/redigo/redis"
+	"github.com/oliver006/redigo/redis"
 )
 
 // HashSlots is the number of slots supported by redis cluster.
@@ -387,14 +387,25 @@ func (c *Cluster) getRandomConn(forceDial, readOnly bool) (redis.Conn, string, e
 }
 
 func (c *Cluster) getConn(preferredSlot int, forceDial, readOnly bool) (conn redis.Conn, addr string, err error) {
-	if preferredSlot >= 0 {
-		conn, addr, err = c.getConnForSlot(preferredSlot, forceDial, readOnly)
-		if err == errNoNodeForSlot {
-			c.needsRefresh(nil)
-		}
+	if preferredSlot < 0 {
+		return c.getRandomConn(forceDial, readOnly)
 	}
-	if preferredSlot < 0 || err != nil {
-		conn, addr, err = c.getRandomConn(forceDial, readOnly)
+	conn, addr, err = c.getConnForSlot(preferredSlot, forceDial, readOnly)
+	if err == nil {
+		return conn, addr, nil
+	}
+	if err != errNoNodeForSlot {
+		return c.getRandomConn(forceDial, readOnly)
+	}
+
+	c.needsRefresh(nil)
+	conn, addr, err = c.getRandomConn(forceDial, readOnly)
+	if err != nil {
+		// A refresh can retire a startup pool while Redigo is dialing it.
+		// Check the newly discovered route once, before sending any command.
+		if next, target, e := c.getConnForSlot(preferredSlot, forceDial, readOnly); e != errNoNodeForSlot {
+			return next, target, e
+		}
 	}
 	return conn, addr, err
 }

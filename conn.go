@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/gomodule/redigo/redis"
+	"github.com/oliver006/redigo/redis"
 )
 
 var _ redis.ConnWithTimeout = (*Conn)(nil)
@@ -172,26 +173,50 @@ func (c *Conn) bind(slot int) (rc redis.Conn, ok bool, err error) {
 	return rc, ok, err
 }
 
-// Resolve a custom key once so routing and retries use the same value
-// Redigo will send. Leave the caller's argument slice unchanged.
-func commandArgs(args []interface{}) []interface{} {
+// Resolve a custom key once. Redigo encodes named types by their
+// underlying value and ignores String methods. Use the same bytes for
+// routing and for every attempt without modifying the caller's slice.
+func commandArgs(args []interface{}) ([]interface{}, error) {
 	if len(args) == 0 {
-		return args
+		return args, nil
 	}
-	key, ok := args[0].(redis.Argument)
-	if !ok {
-		return args
+	switch args[0].(type) {
+	case string, []byte, int, int64, float64, bool:
+		return args, nil
+	}
+
+	v := reflect.ValueOf(args[0])
+	if key, ok := args[0].(redis.Argument); ok {
+		if v.Kind() == reflect.Ptr && v.IsNil() { //nolint:govet // reflect.Pointer requires Go 1.18.
+			return nil, errors.New("redisc: nil key argument")
+		}
+		v = reflect.ValueOf(key.RedisArg())
+	}
+	var key interface{}
+	switch v.Kind() {
+	case reflect.String:
+		key = v.String()
+	case reflect.Bool:
+		key = v.Bool()
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		key = v.Int()
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		key = v.Uint()
+	case reflect.Float32, reflect.Float64:
+		key = strconv.FormatFloat(v.Float(), 'g', -1, v.Type().Bits())
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			key = v.Bytes()
+		}
+	}
+	if key == nil {
+		return nil, fmt.Errorf("redisc: unsupported key type %T", args[0])
 	}
 	args = append([]interface{}(nil), args...)
-	args[0] = key.RedisArg()
-	// Redigo only calls RedisArg once, even if it returns another Argument.
-	if _, nested := args[0].(redis.Argument); nested {
-		args[0] = fmt.Sprint(args[0])
-	}
-	return args
+	args[0] = key
+	return args, nil
 }
 
-// Match Redigo's wire encoding of the first argument.
 func cmdSlot(_ string, args []interface{}) int {
 	if len(args) == 0 {
 		return -1
@@ -201,8 +226,6 @@ func cmdSlot(_ string, args []interface{}) int {
 		return Slot(key)
 	case []byte:
 		return Slot(string(key))
-	case nil:
-		return Slot("")
 	case bool:
 		if key {
 			return Slot("1")
@@ -302,7 +325,11 @@ func (c *Conn) Do(cmd string, args ...interface{}) (interface{}, error) {
 // The timeout overrides the read timeout set when dialing the connection (in
 // the DialOptions of the Cluster).
 func (c *Conn) DoWithTimeout(timeout time.Duration, cmd string, args ...interface{}) (interface{}, error) {
-	v, _, err := c.do(timeout, false, cmd, commandArgs(args))
+	args, err := commandArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	v, _, err := c.do(timeout, false, cmd, args)
 	return v, err
 }
 
@@ -355,7 +382,10 @@ func (c *Conn) handleRedirect(err error) *RedirError {
 // not yet bound to a cluster node, it will be after this call, based on the
 // rules documented in the Conn type.
 func (c *Conn) Send(cmd string, args ...interface{}) error {
-	args = commandArgs(args)
+	args, err := commandArgs(args)
+	if err != nil {
+		return err
+	}
 	rc, _, err := c.bind(cmdSlot(cmd, args))
 	if err != nil {
 		return err

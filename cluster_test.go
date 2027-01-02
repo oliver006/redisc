@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gomodule/redigo/redis"
+	"github.com/oliver006/redigo/redis"
 	"github.com/oliver006/redisc/redistest"
 	"github.com/oliver006/redisc/redistest/resp"
 	"github.com/stretchr/testify/assert"
@@ -1143,4 +1143,43 @@ func TestRefreshPreservesLastGoodLayout(t *testing.T) {
 	require.Equal(t, []string{addr}, c.mapping[0])
 	require.Nil(t, c.mapping[10])
 	require.Empty(t, c.replicas)
+}
+
+// A startup address may differ from the address advertised by the same
+// node. Refresh closes the old pool, including a connection still dialing.
+func TestRefreshDuringStartupDial(t *testing.T) {
+	replies := make(chan resp.Array, 1)
+	server := redistest.StartMockServer(t, func(cmd string, _ ...string) interface{} {
+		if cmd == "CLUSTER" {
+			return <-replies
+		}
+		return "value"
+	})
+	defer server.Close()
+	port, err := strconv.Atoi(server.Addr[1:])
+	require.NoError(t, err)
+	replies <- resp.Array{resp.Array{int64(0), int64(HashSlots - 1), resp.Array{"127.0.0.1", int64(port)}}}
+
+	// Trigger the in-flight refresh during the first dial, without relying
+	// on goroutine scheduling.
+	c := &Cluster{StartupNodes: []string{server.Addr}, refreshing: true}
+	defer c.Close()
+	first := true
+	c.CreatePool = func(addr string, _ ...redis.DialOption) (*redis.Pool, error) {
+		return &redis.Pool{Dial: func() (redis.Conn, error) {
+			if first {
+				first = false
+				if err := c.Refresh(); err != nil {
+					return nil, err
+				}
+			}
+			return redis.Dial("tcp", addr)
+		}}, nil
+	}
+	conn := c.Get().(*Conn)
+	defer conn.Close()
+	got, err := redis.String(conn.Do("GET", "key"))
+	require.NoError(t, err)
+	require.Equal(t, "value", got)
+	require.Equal(t, "127.0.0.1"+server.Addr, conn.boundAddr)
 }

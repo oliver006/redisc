@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gomodule/redigo/redis"
+	"github.com/oliver006/redigo/redis"
 	"github.com/oliver006/redisc/redistest"
 	"github.com/oliver006/redisc/redistest/resp"
 	"github.com/stretchr/testify/assert"
@@ -530,7 +530,25 @@ func (k *testKey) RedisArg() interface{} {
 	return []byte("custom")
 }
 
+func TestInvalidKeyDoesNotBind(t *testing.T) {
+	c := &Cluster{}
+	conn := c.Get().(*Conn)
+	defer conn.Close()
+	rc, err := RetryConn(conn, 2, 0)
+	require.NoError(t, err)
+	for _, key := range []interface{}{nil, (*testKey)(nil), []int{1}} {
+		_, err := conn.Do("GET", key)
+		require.ErrorContains(t, err, "key")
+		require.ErrorContains(t, conn.Send("GET", key), "key")
+		_, err = rc.Do("GET", key)
+		require.ErrorContains(t, err, "key")
+		require.Nil(t, conn.rc)
+	}
+}
+
 func TestKeyRoutingMatchesWire(t *testing.T) {
+	type binaryKey []byte
+	type flagKey bool
 	s := redistest.StartMockServer(t, func(_ string, args ...string) interface{} {
 		return args[0]
 	})
@@ -541,7 +559,9 @@ func TestKeyRoutingMatchesWire(t *testing.T) {
 		wire string
 	}{
 		{12345, "12345"}, {int64(-9123), "-9123"}, {1.25, "1.25"}, {1e20, "1e+20"},
-		{true, "1"}, {false, "0"}, {nil, ""}, {[]byte("a\x00b"), "a\x00b"}, {custom, "custom"},
+		{time.Duration(23), "23"}, {binaryKey("bytes"), "bytes"}, {flagKey(true), "1"},
+		{uint64(123), "123"}, {float32(1.25), "1.25"},
+		{true, "1"}, {false, "0"}, {"", ""}, {[]byte("a\x00b"), "a\x00b"}, {custom, "custom"},
 	} {
 		// Only the correct slot has a route.
 		c := &Cluster{refreshing: true}

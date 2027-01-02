@@ -9,6 +9,8 @@ Package redisc implements a redis cluster client built on top of the [redigo pac
 
     $ go get github.com/oliver006/redisc@master
 
+Use `github.com/oliver006/redigo/redis` for connection types, pools and dial options. Use `""` for an empty key. Redigo rejects `nil` arguments.
+
 ## Releases
 
 * **v1.4.0** : Improve the reliability of the refresh of cluster mapping for edge cases where no nodes are known anymore (thanks to [@ljfuyuan][ljfuyuan]).
@@ -35,9 +37,9 @@ Package redisc implements a redis cluster client built on top of the [redigo pac
 
 * **v1.1.1** : Fix CI tests.
 
-* **v1.1.0** : This release builds with the `github.com/gomodule/redigo` package (the new import path of `redigo`, which also has a breaking change in its `v2.0.0`, the `PMessage` type has been removed and consolidated into `Message`).
+* **v1.1.0** switched to the GoModule Redigo fork. Redigo v2.0.0 combined `PMessage` and `Message` into `Message`.
 
-* **v1.0.0** : This release builds with the `github.com/garyburd/redigo` package, which - according to its [readme][oldredigo] - will not be maintained anymore, having moved to [`github.com/gomodule/redigo`][redigo] for future development. As such, `redisc` will not be updated with the old redigo package, this version was created only to avoid causing issues to users of redisc.
+* **v1.0.0** supported applications that still used the [original Redigo package][oldredigo].
 
 ## Documentation
 
@@ -85,7 +87,7 @@ The [BSD 3-Clause license][bsd].
 
 [bsd]: http://opensource.org/licenses/BSD-3-Clause
 [godoc]: https://pkg.go.dev/github.com/oliver006/redisc
-[redigo]: https://github.com/gomodule/redigo
+[redigo]: https://github.com/oliver006/redigo
 [oldredigo]: https://github.com/garyburd/redigo
 [rgc]: https://github.com/chasex/redis-go-cluster
 [radix1]: https://github.com/fzzy/radix

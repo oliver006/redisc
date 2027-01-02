@@ -4,7 +4,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/gomodule/redigo/redis"
+	"github.com/oliver006/redigo/redis"
 )
 
 var _ redis.ConnWithTimeout = (*retryConn)(nil)
@@ -42,7 +42,10 @@ func (rc *retryConn) Do(cmd string, args ...interface{}) (interface{}, error) {
 }
 
 func (rc *retryConn) DoWithTimeout(timeout time.Duration, cmd string, args ...interface{}) (interface{}, error) {
-	args = commandArgs(args)
+	args, err := commandArgs(args)
+	if err != nil {
+		return nil, err
+	}
 	asking := false
 	for attempt := 1; ; attempt++ {
 		if asking {
