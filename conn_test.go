@@ -673,3 +673,12 @@ func TestNegativeTimeoutBeforeBinding(t *testing.T) {
 	require.ErrorIs(t, err, errNegativeTimeout)
 	require.Nil(t, conn.rc)
 }
+
+func TestDrainMoved(t *testing.T) {
+	conn := redirectConn(t, "MOVED 12 localhost:6381")
+	require.NoError(t, conn.Send("GET", "key"))
+	v, err := conn.Do("")
+	require.NoError(t, err)
+	require.Equal(t, []interface{}{redis.Error("MOVED 12 localhost:6381")}, v)
+	require.Equal(t, []string{"localhost:6381"}, conn.cluster.mapping[12])
+}

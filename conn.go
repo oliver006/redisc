@@ -413,6 +413,14 @@ func (c *Conn) do(timeout time.Duration, retry bool, cmd string, args []interfac
 		// Do drains pending replies before returning a command result.
 		c.pending = 0
 	}
+	if cmd == "" {
+		replies, _ := v.([]interface{})
+		for _, reply := range replies {
+			if e, ok := reply.(redis.Error); ok {
+				_ = c.handleRedirect(e)
+			}
+		}
+	}
 	return v, c.handleRedirect(err), err
 }
 
