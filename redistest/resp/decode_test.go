@@ -220,3 +220,19 @@ func BenchmarkDecodeRequest(b *testing.B) {
 	}
 	forbenchmark = val
 }
+
+func TestRejectNonBulkRequestElements(t *testing.T) {
+	for _, raw := range []string{"*1\r\n+PING\r\n", "*1\r\n-ERR\r\n", "*2\r\n$3\r\nGET\r\n+key\r\n", "*1\r\n$-1\r\n"} {
+		if _, err := DecodeRequest(bytes.NewBufferString(raw)); err != ErrInvalidRequest {
+			t.Errorf("%q returned %v", raw, err)
+		}
+	}
+	for _, v := range []interface{}{SimpleString("a\nb"), Error("a\rb")} {
+		if err := Encode(io.Discard, v); err != ErrInvalidValue {
+			t.Errorf("encoded invalid line %q", v)
+		}
+	}
+	if _, err := Decode(bytes.NewBufferString("+a\nb\r\n")); err != ErrMissingCRLF {
+		t.Errorf("invalid line returned %v", err)
+	}
+}

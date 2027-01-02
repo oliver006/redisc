@@ -60,33 +60,42 @@ func (a Array) String() string {
 // representing the request. If the encoded value is not an array, it
 // returns ErrNotAnArray, and if it is not a valid request, it returns ErrInvalidRequest.
 func DecodeRequest(r BytesReader) ([]string, error) {
-	// Decode the value
-	val, err := Decode(r)
+	// Check each prefix before decoding. Decode represents simple strings,
+	// errors and bulk strings with the same Go type.
+	prefix, err := r.ReadByte()
 	if err != nil {
 		return nil, err
 	}
-
-	// Must be an array
-	ar, ok := val.(Array)
-	if !ok {
+	if prefix != '*' {
 		return nil, ErrNotAnArray
 	}
-
-	// Must have at least one element
-	if len(ar) < 1 {
+	count, err := decodeInteger(r)
+	if err != nil {
+		return nil, err
+	}
+	if count < 1 || count > 1<<20 {
 		return nil, ErrInvalidRequest
 	}
-
-	// Must have only strings
-	strs := make([]string, len(ar))
-	for i, v := range ar {
-		v, ok := v.(string)
+	var args []string //nolint:prealloc // Grow only as elements arrive.
+	for i := int64(0); i < count; i++ {
+		prefix, err = r.ReadByte()
+		if err != nil {
+			return nil, err
+		}
+		if prefix != '$' {
+			return nil, ErrInvalidRequest
+		}
+		value, err := decodeBulkString(r)
+		if err != nil {
+			return nil, err
+		}
+		arg, ok := value.(string)
 		if !ok {
 			return nil, ErrInvalidRequest
 		}
-		strs[i] = v
+		args = append(args, arg)
 	}
-	return strs, nil
+	return args, nil
 }
 
 // Decode decodes the provided byte slice and returns the parsed value.
@@ -242,7 +251,7 @@ func decodeSimpleString(r BytesReader) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	if end != '\n' {
+	if end != '\n' || bytes.IndexByte(v, '\n') >= 0 {
 		return nil, ErrMissingCRLF
 	}
 	return string(v[:len(v)-1]), nil

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"strconv"
+	"strings"
 )
 
 var (
@@ -175,6 +176,9 @@ func encodeNil(w io.Writer) error {
 
 // encodePrefixed encodes the data v to w, with the specified prefix.
 func encodePrefixed(w io.Writer, prefix byte, v string) error {
+	if (prefix == '+' || prefix == '-') && strings.ContainsAny(v, "\r\n") {
+		return ErrInvalidValue
+	}
 	buf := make([]byte, len(v)+3)
 	buf[0] = prefix
 	copy(buf[1:], v)
