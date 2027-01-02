@@ -1395,3 +1395,33 @@ func TestPoolCleanupCanReadStats(t *testing.T) {
 		t.Fatal("deadlocked closing pool")
 	}
 }
+
+func TestSharedPoolFactory(t *testing.T) {
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} { return resp.OK{} })
+	defer s.Close()
+	p := redistest.NewPool(t, s.Addr)
+	ready, release := make(chan struct{}, 2), make(chan struct{})
+	c := &Cluster{CreatePool: func(string, ...redis.DialOption) (*redis.Pool, error) {
+		ready <- struct{}{}
+		<-release
+		return p, nil
+	}}
+	defer c.Close()
+	get := func() error {
+		conn, err := c.getConnForAddr(s.Addr, false)
+		if err != nil {
+			return err
+		}
+		return conn.Close()
+	}
+	done := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func() { done <- get() }()
+	}
+	<-ready
+	<-ready
+	close(release)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	require.NoError(t, get())
+}

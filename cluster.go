@@ -341,7 +341,7 @@ func (c *Cluster) getConnContext(ctx context.Context, addr string, forceDial boo
 			}
 			c.pools[addr] = pool
 			p = pool
-		} else {
+		} else if pool != p {
 			// Don't assume CreatePool just returned the pool struct, it may have
 			// used a connection or something - always match CreatePool with Close.
 			// Do it in a defer to keep lock time short. Pool.Close always returns
