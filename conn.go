@@ -183,7 +183,7 @@ func (c *Conn) bind(slot int, explicit bool) (rc redis.Conn, ok bool, err error)
 }
 
 // Normalize the routing key and freeze custom arguments without changing
-// the caller's slice. Redigo ignores String methods on named scalar types.
+// the caller's slice. Redigo resolves RedisArg before calling String.
 func commandArgs(args []interface{}) ([]interface{}, error) {
 	var converted []interface{}
 	for i, arg := range args {
@@ -191,18 +191,22 @@ func commandArgs(args []interface{}) ([]interface{}, error) {
 		case string, []byte, int, int64, float64, bool:
 			continue
 		}
-		custom, ok := arg.(redis.Argument)
-		if i != 0 && !ok {
-			continue // let Redigo handle ordinary values
-		}
-		v := reflect.ValueOf(arg)
-		if ok {
-			if v.Kind() == reflect.Ptr && v.IsNil() { //nolint:govet // reflect.Pointer requires Go 1.18.
+		custom, isArg := arg.(redis.Argument)
+		if isArg {
+			if v := reflect.ValueOf(arg); v.Kind() == reflect.Ptr && v.IsNil() { //nolint:govet // reflect.Pointer requires Go 1.18.
 				return nil, fmt.Errorf("redisc: nil key or argument at index %d", i)
 			}
-			v = reflect.ValueOf(custom.RedisArg())
+			arg = custom.RedisArg()
 		}
-		value := wireArg(v)
+		if s, ok := arg.(fmt.Stringer); ok {
+			if v := reflect.ValueOf(arg); v.Kind() == reflect.Ptr && v.IsNil() { //nolint:govet // reflect.Pointer requires Go 1.18.
+				return nil, fmt.Errorf("redisc: nil key or argument at index %d", i)
+			}
+			arg = s.String()
+		} else if i != 0 && !isArg {
+			continue // let Redigo handle ordinary values
+		}
+		value := wireArg(reflect.ValueOf(arg))
 		if value == nil {
 			return nil, fmt.Errorf("redisc: unsupported key or argument at index %d of type %T", i, arg)
 		}

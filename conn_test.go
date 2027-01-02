@@ -537,13 +537,18 @@ func (k *testKey) RedisArg() interface{} {
 	return []byte("custom")
 }
 
+type durationKey time.Duration
+
+func (k durationKey) RedisArg() interface{} { return time.Duration(k) }
+func (durationKey) String() string          { return "unused" }
+
 func TestInvalidKeyDoesNotBind(t *testing.T) {
 	c := &Cluster{}
 	conn := c.Get().(*Conn)
 	defer conn.Close()
 	rc, err := RetryConn(conn, 2, 0)
 	require.NoError(t, err)
-	for _, key := range []interface{}{nil, (*testKey)(nil), []int{1}} {
+	for _, key := range []interface{}{nil, (*testKey)(nil), (*time.Duration)(nil), []int{1}} {
 		_, err := conn.Do("GET", key)
 		require.ErrorContains(t, err, "key")
 		require.ErrorContains(t, conn.Send("GET", key), "key")
@@ -566,7 +571,9 @@ func TestKeyRoutingMatchesWire(t *testing.T) {
 		wire string
 	}{
 		{12345, "12345"}, {int64(-9123), "-9123"}, {1.25, "1.25"}, {1e20, "1e+20"},
-		{time.Duration(23), "23"}, {binaryKey("bytes"), "bytes"}, {flagKey(true), "1"},
+		{time.Duration(23), "23ns"}, {durationKey(time.Second), "1s"},
+		{net.IPv4(192, 0, 2, 1), "192.0.2.1"},
+		{binaryKey("bytes"), "bytes"}, {flagKey(true), "1"},
 		{uint64(123), "123"}, {float32(1.25), "1.25"},
 		{true, "1"}, {false, "0"}, {"", ""}, {[]byte("a\x00b"), "a\x00b"}, {custom, "custom"},
 	} {
