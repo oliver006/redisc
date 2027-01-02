@@ -11,7 +11,7 @@ var _ redis.ConnWithTimeout = (*retryConn)(nil)
 
 // RetryConn wraps a *Conn and automatically follows MOVED and ASK replies
 // and retries TRYAGAIN errors. It supports Do, DoWithTimeout, Close and Err.
-// Pipelining is unsupported. Bind to the correct slot before MULTI.
+// Pipelining is unsupported. Bind to the correct slot before WATCH or MULTI.
 // During a transaction, errors are returned without retrying individual commands.
 //
 // maxAtt includes the initial command. Values less than one allow one
@@ -47,7 +47,7 @@ func (rc *retryConn) DoWithTimeout(timeout time.Duration, cmd string, args ...in
 	if err != nil {
 		return nil, err
 	}
-	if rc.c.multi {
+	if rc.c.multi || rc.c.watching {
 		v, _, err := rc.c.do(timeout, false, cmd, args)
 		return v, err
 	}

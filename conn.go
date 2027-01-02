@@ -49,6 +49,7 @@ type Conn struct {
 	mu        sync.Mutex
 	readOnly  bool
 	multi     bool
+	watching  bool
 	boundAddr string
 	err       error
 	rc        redis.Conn
@@ -362,13 +363,19 @@ func (c *Conn) do(timeout time.Duration, retry bool, cmd string, args []interfac
 	}
 	if err == nil {
 		switch strings.ToUpper(cmd) {
+		case "WATCH":
+			c.watching = true
+		case "UNWATCH":
+			if !c.multi {
+				c.watching = false
+			}
 		case "MULTI":
 			c.multi = true
 		case "EXEC", "DISCARD":
-			c.multi = false
+			c.multi, c.watching = false, false
 		}
 	} else if strings.EqualFold(cmd, "EXEC") && isRedisErr(err, "EXECABORT") {
-		c.multi = false
+		c.multi, c.watching = false, false
 	}
 	return v, c.handleRedirect(err), err
 }
@@ -403,8 +410,13 @@ func (c *Conn) Send(cmd string, args ...interface{}) error {
 	}
 	err = rc.Send(cmd, args...)
 	// Conservatively pin pipelined transactions until confirmed cleanup.
-	if err == nil && strings.EqualFold(cmd, "MULTI") {
-		c.multi = true
+	if err == nil {
+		switch strings.ToUpper(cmd) {
+		case "MULTI":
+			c.multi = true
+		case "WATCH":
+			c.watching = true
+		}
 	}
 	return err
 }

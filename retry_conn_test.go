@@ -533,3 +533,26 @@ func testRetryTransaction(t *testing.T, ports []string) {
 	require.NoError(t, err)
 	require.Nil(t, v)
 }
+
+func testRetryWatch(t *testing.T, ports []string) {
+	c := &Cluster{StartupNodes: ports}
+	defer c.Close()
+	require.NoError(t, c.Refresh())
+	rc := retryBound(t, c, "a")
+	_, err := rc.Do("watch", "watch{a}")
+	require.NoError(t, err)
+	_, err = rc.Do("GET", "b")
+	require.NotNil(t, ParseRedir(err))
+	other := retryBound(t, c, "a")
+	_, err = other.Do("SET", "watch{a}", "other")
+	require.NoError(t, err)
+	_, err = rc.Do("MULTI")
+	require.NoError(t, err)
+	_, err = rc.Do("SET", "watch{a}", "mine")
+	require.NoError(t, err)
+	v, err := rc.Do("EXEC")
+	require.NoError(t, err)
+	require.Nil(t, v)
+	_, err = rc.Do("GET", "b")
+	require.NoError(t, err)
+}
