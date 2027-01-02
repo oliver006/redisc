@@ -83,15 +83,16 @@ type Cluster struct {
 	// shared values that are not meant to be used concurrently.
 	LayoutRefresh func(oldLayout, newLayout [HashSlots][]string)
 
-	refreshMu  sync.Mutex             // serialize discovery through publication, never callbacks
-	mu         sync.RWMutex           // protects following fields
-	err        error                  // closed cluster error
-	pools      map[string]*redis.Pool // created pools per node address
-	masters    map[string]bool        // set of known active master nodes addresses, kept up-to-date
-	replicas   map[string]bool        // set of known active replica nodes addresses, kept up-to-date
-	mapping    [HashSlots][]string    // hash slot number to master and replica(s) addresses, master is always at [0]
-	moved      map[int]string         // redirects received while discovery is in flight
-	refreshing bool                   // indicates if there's a refresh in progress
+	refreshMu     sync.Mutex             // serialize discovery through publication, never callbacks
+	mu            sync.RWMutex           // protects following fields
+	err           error                  // closed cluster error
+	pools         map[string]*redis.Pool // created pools per node address
+	masters       map[string]bool        // set of known active master nodes addresses, kept up-to-date
+	replicas      map[string]bool        // set of known active replica nodes addresses, kept up-to-date
+	mapping       [HashSlots][]string    // hash slot number to master and replica(s) addresses, master is always at [0]
+	moved         map[int]string         // redirects that triggered or arrived during discovery
+	refreshFailed bool
+	refreshing    bool // indicates if there's a refresh in progress
 }
 
 // Refresh updates the cluster's internal mapping of hash slots to redis node.
@@ -133,7 +134,7 @@ func (c *Cluster) refresh(bg bool) error {
 					delete(c.pools, addr)
 				}
 			}
-			c.refreshing = false
+			c.refreshing, c.refreshFailed = false, false
 			c.mu.Unlock()
 			c.refreshMu.Unlock()
 			if c.LayoutRefresh != nil {
@@ -144,7 +145,7 @@ func (c *Cluster) refresh(bg bool) error {
 	}
 	c.mu.Lock()
 	c.moved = nil
-	c.refreshing = false
+	c.refreshing, c.refreshFailed = false, true
 	c.mu.Unlock()
 	c.refreshMu.Unlock()
 	if bg && c.BgError != nil {
@@ -199,16 +200,18 @@ func (c *Cluster) needsRefresh(re *RedirError) {
 		// configuration if the master's address is the same.
 		if current := c.mapping[re.NewSlot]; len(current) == 0 || current[0] != re.Addr {
 			c.mapping[re.NewSlot] = []string{re.Addr}
-			if c.refreshing {
-				if c.moved == nil {
-					c.moved = make(map[int]string)
-				}
-				c.moved[re.NewSlot] = re.Addr
-			}
-		} else {
-			// no refresh needed, the mapping already points to this address
+			// The new primary may be the only reachable discovery source.
+			c.initNodesLocked()
+			c.masters[re.Addr] = true
+			delete(c.replicas, re.Addr)
+		} else if !c.refreshFailed && !c.refreshing {
 			return
 		}
+		// The node answering discovery may still report the old owner.
+		if c.moved == nil {
+			c.moved = make(map[int]string)
+		}
+		c.moved[re.NewSlot] = re.Addr
 	}
 	if !c.refreshing {
 		// refreshing is reset only once the goroutine has finished updating the
@@ -445,9 +448,7 @@ func (c *Cluster) getConn(preferredSlot int, forceDial, readOnly bool) (conn red
 	return conn, addr, err
 }
 
-func (c *Cluster) getNodeAddrs(preferReplicas bool) (addrs []string, replicas bool) {
-	c.mu.Lock()
-
+func (c *Cluster) initNodesLocked() {
 	// populate nodes lazily, only once
 	if c.masters == nil {
 		c.masters = make(map[string]bool, len(c.StartupNodes))
@@ -458,7 +459,11 @@ func (c *Cluster) getNodeAddrs(preferReplicas bool) (addrs []string, replicas bo
 			c.masters[n] = true
 		}
 	}
+}
 
+func (c *Cluster) getNodeAddrs(preferReplicas bool) (addrs []string, replicas bool) {
+	c.mu.Lock()
+	c.initNodesLocked()
 	from := c.masters
 	if preferReplicas && len(c.replicas) > 0 {
 		from = c.replicas

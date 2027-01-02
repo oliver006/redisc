@@ -1320,3 +1320,45 @@ func TestCloseDuringPoolCreation(t *testing.T) {
 	require.Empty(t, c.Stats())
 	require.ErrorContains(t, p.Get().Err(), "closed pool")
 }
+
+func TestMovedSurvivesStaleBackgroundReply(t *testing.T) {
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} {
+		return slotsReply("127.0.0.1:6380")
+	})
+	defer s.Close()
+	done := make(chan struct{})
+	c := &Cluster{LayoutRefresh: func(_, _ [HashSlots][]string) { close(done) }}
+	defer c.Close()
+	target := "127.0.0.1" + s.Addr
+	c.needsRefresh(&RedirError{Type: "MOVED", NewSlot: 42, Addr: target})
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing discovery callback")
+	}
+	require.Equal(t, []string{target}, c.mapping[42])
+	require.Equal(t, []string{"127.0.0.1:6380"}, c.mapping[43])
+}
+
+func TestRepeatedMovedAfterFailedRefresh(t *testing.T) {
+	var calls int32
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} {
+		atomic.AddInt32(&calls, 1)
+		return resp.Error("ERR unavailable")
+	})
+	defer s.Close()
+	failed := make(chan struct{}, 2)
+	c := &Cluster{BgError: func(BgErrorSrc, error) { failed <- struct{}{} }}
+	defer c.Close()
+	addr := "127.0.0.1" + s.Addr
+	for i := 0; i < 2; i++ {
+		c.needsRefresh(&RedirError{Type: "MOVED", NewSlot: 1, Addr: addr})
+		select {
+		case <-failed:
+		case <-time.After(2 * time.Second):
+			t.Fatal("missing discovery")
+		}
+	}
+	require.Equal(t, int32(2), atomic.LoadInt32(&calls))
+	require.True(t, c.masters[addr])
+}
