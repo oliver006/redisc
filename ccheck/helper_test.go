@@ -43,3 +43,23 @@ func TestHelperOwnership(t *testing.T) {
 	require.FileExists(t, other)
 	require.NoDirExists(t, root)
 }
+
+func TestHelperCreateUsesClusterCLI(t *testing.T) {
+	dir := helperScript(t)
+	node := filepath.Join(dir, ".ccheck", "30001")
+	require.NoError(t, os.MkdirAll(node, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(node, "server.pid"), []byte("1234"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.sh"), []byte("NODES=1\nREPLICAS=0\n"), 0600))
+	stub := `#!/bin/sh
+case "$*" in
+ *INFO*) echo process_id:1234;;
+ *CONFIG*) echo "$PWD/.ccheck/30001";;
+ *) echo "$*" > command; exit 3;;
+esac
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "redis-cli"), []byte(stub), 0700)) //nolint:gosec // Executable test double in t.TempDir.
+	require.Error(t, runHelper(dir, "create"))
+	cmd, err := os.ReadFile(filepath.Join(dir, "command"))
+	require.NoError(t, err)
+	require.Equal(t, "--cluster create 127.0.0.1:30001 --cluster-replicas 0\n", string(cmd))
+}

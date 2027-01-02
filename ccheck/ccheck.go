@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	addrFlag = flag.String("addr", "localhost:7000", "Redis server `address`.")
+	addrFlag = flag.String("addr", "127.0.0.1:30001", "Redis server `address`.")
 
 	connTimeoutFlag  = flag.Duration("c", time.Second, "Connection `timeout`.")
 	delayFlag        = flag.Duration("d", 0, "Delay `duration` between INCR calls.")

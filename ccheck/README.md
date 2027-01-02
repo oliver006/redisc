@@ -2,18 +2,17 @@
 
 This folder implements a consistency checker as described in the [redis cluster tutorial documentation][tut] and implemented in the [reference redis cluster client ruby repository][rubycluster].
 
-The `redis-trib.rb` and `create-cluster` scripts are from the [redis repository][redis] and copied here only for convenience, with the redis copyright added to the top of the files. The `create-cluster` script has been adjusted to start the $PATH-installed redis-server and redis-cli binaries, and the `redis-trib.rb` script in the current directory.
+The helper uses the installed `redis-server` and `redis-cli` binaries.
+Run it from this directory. It starts six local nodes on ports 30001 to
+30006 and stores their files under `.ccheck/`. The helper verifies the
+PID and directory of each server before it stops it.
 
-All scripts should be executed in this directory.
-
-To run the cluster:
-
-1. create-cluster start
-2. create-cluster create (type yes when prompted)
-3. execute the ccheck go client program
-4. play with the cluster, trigger failovers, etc.
-5. create-cluster stop
-6. create-cluster clean
+1. Run `./create-cluster start`.
+2. Run `./create-cluster create` and confirm the layout.
+3. Run `go run . -R` to check the cluster.
+4. Use `redis-cli --cluster help` for the available maintenance commands.
+5. Stop the checker and run `./create-cluster stop`.
+6. Use `./create-cluster clean` to remove the test data.
 
 Use `-R` to keep a retry connection across checks. The delay set by `-d` applies after every check, including failures.
 
