@@ -50,6 +50,7 @@ type Conn struct {
 	readOnly  bool
 	multi     bool
 	watching  bool
+	pending   int
 	boundAddr string
 	err       error
 	rc        redis.Conn
@@ -377,6 +378,10 @@ func (c *Conn) do(timeout time.Duration, retry bool, cmd string, args []interfac
 	} else if strings.EqualFold(cmd, "EXEC") && isRedisErr(err, "EXECABORT") {
 		c.multi, c.watching = false, false
 	}
+	if _, serverError := err.(redis.Error); err == nil || serverError {
+		// Do drains pending replies before returning a command result.
+		c.pending = 0
+	}
 	return v, c.handleRedirect(err), err
 }
 
@@ -408,7 +413,16 @@ func (c *Conn) Send(cmd string, args ...interface{}) error {
 	if err != nil {
 		return err
 	}
+	// A concurrent reader may receive a reply before Send returns.
+	c.mu.Lock()
+	c.pending++
+	c.mu.Unlock()
 	err = rc.Send(cmd, args...)
+	if err != nil {
+		c.mu.Lock()
+		c.pending--
+		c.mu.Unlock()
+	}
 	// Conservatively pin pipelined transactions until confirmed cleanup.
 	if err == nil {
 		switch strings.ToUpper(cmd) {
@@ -445,6 +459,13 @@ func (c *Conn) ReceiveWithTimeout(timeout time.Duration) (v interface{}, err err
 		v, err = rcwt.ReceiveWithTimeout(timeout)
 	} else {
 		return nil, errors.New("redisc: connection does not support ConnWithTimeout")
+	}
+	if _, serverError := err.(redis.Error); err == nil || serverError {
+		c.mu.Lock()
+		if c.pending > 0 {
+			c.pending--
+		}
+		c.mu.Unlock()
 	}
 	_ = c.handleRedirect(err)
 	return v, err

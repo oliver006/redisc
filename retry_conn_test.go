@@ -556,3 +556,24 @@ func testRetryWatch(t *testing.T, ports []string) {
 	_, err = rc.Do("GET", "b")
 	require.NoError(t, err)
 }
+
+func TestRetryPending(t *testing.T) {
+	c := redirectConn(t, "MOVED 42 localhost:6379")
+	rc, err := RetryConn(c, 2, 0)
+	require.NoError(t, err)
+	require.NoError(t, c.Send("GET", "key"))
+	_, err = RetryConn(c, 2, 0)
+	require.ErrorIs(t, err, errPending)
+	_, err = rc.Do("INCR", "counter")
+	require.ErrorIs(t, err, errPending)
+	require.NoError(t, c.Flush())
+	_, err = c.Receive()
+	require.NotNil(t, ParseRedir(err))
+	_, err = RetryConn(c, 2, 0)
+	require.NoError(t, err)
+	require.NoError(t, c.Send("GET", "key"))
+	_, err = c.Do("")
+	require.NoError(t, err)
+	_, err = RetryConn(c, 2, 0)
+	require.NoError(t, err)
+}

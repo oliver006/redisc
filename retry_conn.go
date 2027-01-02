@@ -9,6 +9,8 @@ import (
 
 var _ redis.ConnWithTimeout = (*retryConn)(nil)
 
+var errPending = errors.New("redisc: drain pipeline replies before retrying")
+
 // RetryConn wraps a *Conn and automatically follows MOVED and ASK replies
 // and retries TRYAGAIN errors. It supports Do, DoWithTimeout, Close and Err.
 // Pipelining is unsupported. Bind to the correct slot before WATCH or MULTI.
@@ -24,6 +26,9 @@ func RetryConn(c redis.Conn, maxAtt int, tryAgainDelay time.Duration) (redis.Con
 	cc, ok := c.(*Conn)
 	if !ok {
 		return nil, errors.New("redisc: connection is not a *Conn")
+	}
+	if cc != nil && cc.pending != 0 {
+		return nil, errPending
 	}
 	if maxAtt < 1 {
 		maxAtt = 1
@@ -43,6 +48,9 @@ func (rc *retryConn) Do(cmd string, args ...interface{}) (interface{}, error) {
 }
 
 func (rc *retryConn) DoWithTimeout(timeout time.Duration, cmd string, args ...interface{}) (interface{}, error) {
+	if rc.c.pending != 0 {
+		return nil, errPending
+	}
 	args, err := commandArgs(args)
 	if err != nil {
 		return nil, err
