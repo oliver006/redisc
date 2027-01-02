@@ -62,6 +62,11 @@ type Cluster struct {
 	// indefinitely if Pool.Wait is true.
 	PoolWaitTime time.Duration
 
+	// RefreshTimeout bounds discovery per node, including pool waits.
+	// Nonpositive values use five seconds. Custom pool dial and health
+	// checks should honor context deadlines or set their own timeouts.
+	RefreshTimeout time.Duration
+
 	// BgError is an optional function to call when a background error occurs
 	// that would otherwise go unnoticed. The source of the error is indicated
 	// by the parameter of type BgErrorSrc, see the list of BgErrorSrc values
@@ -212,13 +217,19 @@ type clusterLayout struct {
 }
 
 func (c *Cluster) getClusterSlots(addr string) (*clusterLayout, error) {
-	conn, err := c.getConnForAddr(addr, false)
+	timeout := c.RefreshTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := c.getConnContext(ctx, addr, false)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
 
-	vals, err := redis.Values(conn.Do("CLUSTER", "SLOTS"))
+	vals, err := redis.Values(redis.DoContext(conn, ctx, "CLUSTER", "SLOTS"))
 	if err != nil {
 		return nil, err
 	}
@@ -279,6 +290,10 @@ func (c *Cluster) getClusterSlots(addr string) (*clusterLayout, error) {
 }
 
 func (c *Cluster) getConnForAddr(addr string, forceDial bool) (redis.Conn, error) {
+	return c.getConnContext(context.Background(), addr, forceDial)
+}
+
+func (c *Cluster) getConnContext(ctx context.Context, addr string, forceDial bool) (redis.Conn, error) {
 	c.mu.Lock()
 
 	if err := c.err; err != nil {
@@ -287,7 +302,7 @@ func (c *Cluster) getConnForAddr(addr string, forceDial bool) (redis.Conn, error
 	}
 	if c.CreatePool == nil || forceDial {
 		c.mu.Unlock()
-		return redis.Dial("tcp", addr, c.DialOptions...)
+		return redis.DialContext(ctx, "tcp", addr, c.DialOptions...)
 	}
 
 	p := c.pools[addr]
@@ -316,20 +331,15 @@ func (c *Cluster) getConnForAddr(addr string, forceDial bool) (redis.Conn, error
 	}
 	c.mu.Unlock()
 
-	return c.getFromPool(p)
+	return c.getFromPool(ctx, p)
 }
 
-// get connection from the pool.
-// use GetContext if PoolWaitTime > 0
-func (c *Cluster) getFromPool(p *redis.Pool) (redis.Conn, error) {
-	if c.PoolWaitTime <= 0 {
-		conn := p.Get()
-		return conn, conn.Err()
+func (c *Cluster) getFromPool(ctx context.Context, p *redis.Pool) (redis.Conn, error) {
+	if c.PoolWaitTime > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.PoolWaitTime)
+		defer cancel()
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), c.PoolWaitTime)
-	defer cancel()
-
 	return p.GetContext(ctx)
 }
 

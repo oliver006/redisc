@@ -663,14 +663,14 @@ func TestGetPoolTimedOut(t *testing.T) {
 	}
 	defer c.Close()
 
-	conn, err := c.getFromPool(p)
+	conn, err := c.getFromPool(context.Background(), p)
 	if assert.NoError(t, err) {
 		defer conn.Close()
 	}
 
 	// second connection should be failed because we only have 1 MaxActive
 	start := time.Now()
-	_, err = c.getFromPool(p)
+	_, err = c.getFromPool(context.Background(), p)
 	if assert.Error(t, err) {
 		assert.Equal(t, context.DeadlineExceeded, err)
 		assert.True(t, time.Since(start) >= 100*time.Millisecond)
@@ -703,12 +703,12 @@ func TestGetPoolWaitOnFull(t *testing.T) {
 	defer c.Close()
 
 	// first connection OK
-	conn, err := c.getFromPool(p)
+	conn, err := c.getFromPool(context.Background(), p)
 	assert.NoError(t, err)
 
 	// second connection should be failed because we only have 1 MaxActive
 	start := time.Now()
-	_, err = c.getFromPool(p)
+	_, err = c.getFromPool(context.Background(), p)
 	if assert.Error(t, err) {
 		assert.Equal(t, context.DeadlineExceeded, err)
 		assert.True(t, time.Since(start) >= waitTime)
@@ -720,7 +720,7 @@ func TestGetPoolWaitOnFull(t *testing.T) {
 	}()
 
 	start = time.Now()
-	conn2, err := c.getFromPool(p)
+	conn2, err := c.getFromPool(context.Background(), p)
 	if assert.NoError(t, err) {
 		assert.True(t, time.Since(start) >= usageTime)
 	}
@@ -1265,4 +1265,28 @@ func TestDiscoveryFallback(t *testing.T) {
 		require.True(t, c.masters["127.0.0.1:6380"])
 		require.NoError(t, c.Close())
 	}
+}
+
+func TestDiscoveryDeadline(t *testing.T) {
+	release := make(chan struct{})
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} {
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+		}
+		return slotsReply("127.0.0.1:6379")
+	})
+	defer s.Close()
+	defer close(release)
+	c := &Cluster{StartupNodes: []string{s.Addr}, RefreshTimeout: 100 * time.Millisecond}
+	defer c.Close()
+	require.Error(t, c.Refresh())
+	require.False(t, c.refreshing)
+	p := redistest.NewPool(t, s.Addr)
+	p.Wait, p.MaxActive = true, 1
+	conn := p.Get()
+	defer conn.Close()
+	pooled := &Cluster{StartupNodes: c.StartupNodes, RefreshTimeout: c.RefreshTimeout, CreatePool: func(string, ...redis.DialOption) (*redis.Pool, error) { return p, nil }}
+	defer pooled.Close()
+	require.ErrorContains(t, pooled.Refresh(), "deadline exceeded")
 }
