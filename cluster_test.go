@@ -1,6 +1,7 @@
 package redisc
 
 import (
+	"bytes"
 	"context"
 	"strconv"
 	"strings"
@@ -57,7 +58,8 @@ func TestClusterRedis(t *testing.T) {
 }
 
 func TestClusterRedisWithReplica(t *testing.T) {
-	fn, ports := redistest.StartClusterWithReplicas(t, nil)
+	var logs bytes.Buffer
+	fn, ports := redistest.StartClusterWithReplicas(t, &logs)
 	defer fn()
 	for i, p := range ports {
 		ports[i] = ":" + p
@@ -396,7 +398,7 @@ func testLayoutMovedWithReplica(t *testing.T, ports []string) {
 
 	// LayoutRefresh call might not have completed yet, so wait for the channel
 	// receive, or fail after a second.
-	waitForClusterRefresh(c, nil)
+	waitForClusterRefresh(t, c, nil)
 
 	select {
 	case <-time.After(time.Second):
@@ -534,7 +536,7 @@ func testClusterNeedsRefresh(t *testing.T, ports []string) {
 	// random node, because no mapping is known yet)
 	_, _ = conn.Do("GET", "b")
 
-	waitForClusterRefresh(c, func() {
+	waitForClusterRefresh(t, c, func() {
 		for i, v := range c.mapping {
 			if !assert.NotEmpty(t, v, "Addr for %d", i) {
 				break
@@ -628,7 +630,7 @@ func testClusterClosedRefresh(t *testing.T, ports []string) {
 	if _, err := conn.Do("SET", "a", 1); assert.Error(t, err, "connection Do") {
 		assert.Contains(t, err.Error(), "redisc: closed", "expected message")
 	}
-	waitForClusterRefresh(c, nil)
+	waitForClusterRefresh(t, c, nil)
 
 	// BgError call might not have completed yet, so wait for the channel
 	// receive, or fail after a second.
@@ -747,12 +749,17 @@ func createPool(addr string, opts ...redis.DialOption) (*redis.Pool, error) {
 // Note that fn is called while the Cluster's lock is held - to just wait
 // for refresh to complete and continue without holding the lock, simply
 // pass nil as fn - the lock is released before this call returns.
-func waitForClusterRefresh(cluster *Cluster, fn func()) {
+func waitForClusterRefresh(t *testing.T, cluster *Cluster, fn func()) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
 	// wait for refreshing to become false again
 	cluster.mu.Lock()
 	for cluster.refreshing {
 		cluster.mu.Unlock()
-		time.Sleep(100 * time.Millisecond)
+		if time.Now().After(deadline) {
+			t.Fatal("cluster refresh timed out")
+		}
+		time.Sleep(10 * time.Millisecond)
 		cluster.mu.Lock()
 	}
 	if fn != nil {
@@ -935,20 +942,27 @@ func TestCommands(t *testing.T) {
 	}
 	c := &Cluster{
 		StartupNodes: ports,
-		DialOptions:  []redis.DialOption{redis.DialConnectTimeout(2 * time.Second)},
+		DialOptions:  []redis.DialOption{redis.DialConnectTimeout(2 * time.Second), redis.DialReadTimeout(5 * time.Second), redis.DialWriteTimeout(5 * time.Second)},
 		CreatePool:   createPool,
 	}
 	defer c.Close()
 
 	require.NoError(t, c.Refresh(), "Refresh")
 
-	var wg sync.WaitGroup
-	// start a goroutine that subscribes and listens to events
-	ok := make(chan int)
-	done := make(chan int)
-	go runPubSubCommands(t, c, ok, done)
+	// Both subscriptions must be acknowledged before publishers run.
+	conn, err := c.Dial()
+	require.NoError(t, err)
+	psc := redis.PubSubConn{Conn: conn}
+	defer psc.Close()
+	require.NoError(t, psc.PSubscribe("ev*"))
+	require.NoError(t, psc.Subscribe("e1"))
+	for _, kind := range []string{"psubscribe", "subscribe"} {
+		v := psc.ReceiveWithTimeout(5 * time.Second)
+		require.IsType(t, redis.Subscription{}, v)
+		require.Equal(t, kind, v.(redis.Subscription).Kind)
+	}
 
-	<-ok
+	var wg sync.WaitGroup
 	wg.Add(len(cmdsPerGroup))
 	for _, cmds := range cmdsPerGroup {
 		go runCommands(t, c, cmds, &wg)
@@ -958,8 +972,11 @@ func TestCommands(t *testing.T) {
 	go runTransactionsCommands(t, c, &wg)
 
 	wg.Wait()
-	close(done)
-	<-ok
+	v := psc.ReceiveWithTimeout(5 * time.Second)
+	require.IsType(t, redis.Message{}, v)
+	require.Equal(t, []byte("a"), v.(redis.Message).Data)
+	require.NoError(t, psc.Unsubscribe("e1"))
+	require.NoError(t, psc.PUnsubscribe("ev*"))
 
 	assert.NoError(t, c.Close(), "Cluster Close")
 }
@@ -969,7 +986,9 @@ func runTransactionsCommands(t *testing.T, c *Cluster, wg *sync.WaitGroup) {
 
 	conn := c.Get()
 	defer conn.Close()
-	require.NoError(t, BindConn(conn, "tr{a}1", "tr{a}2"), "Bind")
+	if !assert.NoError(t, BindConn(conn, "tr{a}1", "tr{a}2"), "Bind") {
+		return
+	}
 
 	_, err := conn.Do("WATCH", "tr{a}1")
 	assert.NoError(t, err, "WATCH")
@@ -990,45 +1009,6 @@ func runTransactionsCommands(t *testing.T, c *Cluster, wg *sync.WaitGroup) {
 	}
 }
 
-func runPubSubCommands(t *testing.T, c *Cluster, steps, stop chan int) {
-	conn, err := c.Dial()
-	require.NoError(t, err, "Dial for PubSub")
-	psc := redis.PubSubConn{Conn: conn}
-	assert.NoError(t, psc.PSubscribe("ev*"), "PSubscribe")
-	assert.NoError(t, psc.Subscribe("e1"), "Subscribe")
-
-	// allow commands to start running
-	steps <- 1
-
-	var received bool
-loop:
-	for {
-		select {
-		case <-stop:
-			break loop
-		default:
-		}
-
-		v := psc.Receive()
-		switch v := v.(type) {
-		case redis.Message:
-			if !assert.Equal(t, []byte("a"), v.Data, "Received value") {
-				t.Logf("%T", v)
-			}
-			received = true
-			break loop
-		}
-	}
-
-	<-stop
-
-	assert.NoError(t, psc.Unsubscribe("e1"), "Unsubscribe")
-	assert.NoError(t, psc.PUnsubscribe("ev*"), "PUnsubscribe")
-	assert.NoError(t, psc.Close(), "Close for PubSub")
-	assert.True(t, received, "Did receive event")
-	steps <- 1
-}
-
 func runScriptCommands(t *testing.T, c *Cluster, wg *sync.WaitGroup) {
 	defer wg.Done()
 
@@ -1040,7 +1020,9 @@ func runScriptCommands(t *testing.T, c *Cluster, wg *sync.WaitGroup) {
 
 	conn := c.Get()
 	defer conn.Close()
-	require.NoError(t, BindConn(conn, "scr{a}1", "src{a}2"), "Bind")
+	if !assert.NoError(t, BindConn(conn, "scr{a}1", "src{a}2"), "Bind") {
+		return
+	}
 
 	// script.Do, send the whole script
 	v, err := script.Do(conn, "scr{a}1", "scr{a}2", "x", "y")
@@ -1090,7 +1072,7 @@ func runCommands(t *testing.T, c *Cluster, cmds []redisCmd, wg *sync.WaitGroup) 
 				}
 			}
 		}
-		require.NoError(t, conn.Close(), "Close")
+		assert.NoError(t, conn.Close(), "Close")
 	}
 }
 

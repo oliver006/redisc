@@ -152,7 +152,7 @@ func testWithReplicaBindEmptySlot(t *testing.T, c *Cluster) {
 	_, err := conn.Do("GET", "a")
 	require.NoError(t, err)
 
-	waitForClusterRefresh(c, func() {
+	waitForClusterRefresh(t, c, func() {
 		for i, v := range c.mapping {
 			if !assert.NotEmpty(t, v, "Addr for %d", i) {
 				break

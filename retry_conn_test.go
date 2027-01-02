@@ -384,8 +384,12 @@ func testRetryConnTriggerRefreshes(t *testing.T, ports []string) {
 	// return the conn to the pool
 	assert.NoError(t, conn.Close(), "Close conn")
 
-	waitForClusterRefresh(c, nil)
-	<-done
+	waitForClusterRefresh(t, c, nil)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing layout callback")
+	}
 	// only the first command triggered a refresh, the rest were all known
 	assert.Equal(t, 1, int(atomic.LoadInt64(&count)))
 

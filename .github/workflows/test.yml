@@ -28,7 +28,7 @@ jobs:
         run: |
           redis-server --version | grep -i '^${{ matrix.server }} server '
           redis-cli --version
-          go test -count=1 -race -cover -v ./...
+          go test -timeout 3m -count=1 -race -cover -v ./...
 
       - name: Lint
         if: matrix.server == 'redis'

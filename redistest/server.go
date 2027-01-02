@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,11 +80,31 @@ func StartServer(t testing.TB, w io.Writer, conf string) (*exec.Cmd, string) {
 	return cmd, port
 }
 
+// All server output goroutines in a cluster share one lock.
+type logWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (w *logWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.w.Write(p)
+}
+
+func sharedLog(w io.Writer) io.Writer {
+	if _, ok := w.(*logWriter); ok || w == nil {
+		return w
+	}
+	return &logWriter{w: w}
+}
+
 // StartClusterWithReplicas starts a redis cluster of NumClusterNodes with
 // 1 replica each. It returns the cleanup function to call after use
 // (typically in a defer) and the list of ports for each node,
 // masters first, then replicas.
 func StartClusterWithReplicas(t testing.TB, w io.Writer) (func(), []string) {
+	w = sharedLog(w)
 	fn, ports := StartCluster(t, w)
 	mapping := getClusterNodeIDs(t, ports...)
 
@@ -127,6 +150,7 @@ func StartCluster(t testing.TB, w io.Writer) (func(), []string) {
 		t.Skip("redis-server not found in $PATH")
 	}
 
+	w = sharedLog(w)
 	const hashSlots = 16384
 
 	stops := make([]func(), NumClusterNodes)
@@ -163,9 +187,14 @@ func StartCluster(t testing.TB, w io.Writer) (func(), []string) {
 	}, ports
 }
 
+func dialTestNode(port string) (redis.Conn, error) {
+	return redis.Dial("tcp", "127.0.0.1:"+port, redis.DialConnectTimeout(time.Second),
+		redis.DialReadTimeout(3*time.Second), redis.DialWriteTimeout(3*time.Second))
+}
+
 //nolint:unused
 func printClusterNodes(t testing.TB, port string) {
-	conn, err := redis.Dial("tcp", ":"+port)
+	conn, err := dialTestNode(port)
 	require.NoError(t, err, "Dial to cluster node")
 	defer conn.Close()
 
@@ -176,7 +205,7 @@ func printClusterNodes(t testing.TB, port string) {
 
 //nolint:unused
 func printClusterSlots(t testing.TB, port string) {
-	conn, err := redis.Dial("tcp", ":"+port)
+	conn, err := dialTestNode(port)
 	require.NoError(t, err, "Dial to cluster node")
 	defer conn.Close()
 
@@ -187,7 +216,7 @@ func printClusterSlots(t testing.TB, port string) {
 }
 
 func joinCluster(t testing.TB, nodePort, clusterPort string) {
-	conn, err := redis.Dial("tcp", ":"+nodePort)
+	conn, err := dialTestNode(nodePort)
 	require.NoError(t, err, "Dial to node")
 	defer conn.Close()
 
@@ -201,7 +230,7 @@ func getClusterNodeIDs(t testing.TB, ports ...string) map[string]string {
 		return nil
 	}
 
-	conn, err := redis.Dial("tcp", ":"+ports[0])
+	conn, err := dialTestNode(ports[0])
 	require.NoError(t, err, "Dial to node")
 	defer conn.Close()
 
@@ -228,7 +257,7 @@ func getClusterNodeIDs(t testing.TB, ports ...string) map[string]string {
 }
 
 func setupReplica(t testing.TB, replicaPort, masterID string) {
-	conn, err := redis.Dial("tcp", ":"+replicaPort)
+	conn, err := dialTestNode(replicaPort)
 	require.NoError(t, err, "Dial to replica node")
 	defer conn.Close()
 
@@ -237,7 +266,7 @@ func setupReplica(t testing.TB, replicaPort, masterID string) {
 }
 
 func setupClusterNode(t testing.TB, port string, start, count int) {
-	conn, err := redis.Dial("tcp", ":"+port)
+	conn, err := dialTestNode(port)
 	require.NoError(t, err, "Dial to cluster node")
 	defer conn.Close()
 
@@ -254,7 +283,7 @@ func waitForReplicas(t testing.TB, timeout time.Duration, ports ...string) bool 
 	deadline := time.Now().Add(timeout)
 
 	for _, port := range ports {
-		conn, err := redis.Dial("tcp", ":"+port)
+		conn, err := dialTestNode(port)
 		require.NoError(t, err, "Dial")
 
 		for time.Now().Before(deadline) {
@@ -291,7 +320,7 @@ func waitForCluster(t testing.TB, timeout time.Duration, ports ...string) bool {
 	deadline := time.Now().Add(timeout)
 
 	for _, port := range ports {
-		conn, err := redis.Dial("tcp", ":"+port)
+		conn, err := dialTestNode(port)
 		require.NoError(t, err, "Dial")
 
 		for time.Now().Before(deadline) {
@@ -312,14 +341,13 @@ func waitForCluster(t testing.TB, timeout time.Duration, ports ...string) bool {
 }
 
 func startServerWithConfig(t testing.TB, port string, w io.Writer, conf string) (*exec.Cmd, func()) {
-	var args []string
-	if conf == "" {
-		args = []string{"--port", port}
-	} else {
-		args = []string{"-"}
+	dir := t.TempDir()
+	args := []string{"--port", port, "--pidfile", filepath.Join(dir, "server.pid")}
+	if conf != "" {
+		args = append([]string{"-"}, args...)
 	}
 	c := exec.Command("redis-server", args...)
-	c.Dir = t.TempDir()
+	c.Dir = dir
 
 	if conf != "" {
 		c.Stdin = strings.NewReader(conf)
@@ -373,7 +401,13 @@ func startServer(t testing.TB, cmd *exec.Cmd, port string, w io.Writer) (func(),
 		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second)
 		if err == nil {
 			conn.Close()
-			return stop, nil
+			// A free port can be claimed between allocation and startup.
+			// Require the child to have created its own pidfile too.
+			pid, readErr := os.ReadFile(filepath.Join(cmd.Dir, "server.pid"))
+			if readErr == nil && strings.TrimSpace(string(pid)) == strconv.Itoa(cmd.Process.Pid) {
+				return stop, nil
+			}
+			err = fmt.Errorf("waiting for child PID %d", cmd.Process.Pid)
 		}
 		select {
 		case <-done:
@@ -388,17 +422,25 @@ func startServer(t testing.TB, cmd *exec.Cmd, port string, w io.Writer) (func(),
 }
 
 func getClusterFreePort(t testing.TB) string {
-	const maxPort = 55535
-
-	// the port number in a redis-cluster must be below 55535 because
-	// the nodes communicate with others on port p+10000. Try to get
-	// lucky and subtract 10000 from the random port received if it
-	// is too high.
-	port := getFreePort(t)
-	if n, _ := strconv.Atoi(port); n >= maxPort {
-		port = strconv.Itoa(n - 10000)
+	// Cluster clients and the bus need two available ports 10000 apart.
+	for attempt := 0; attempt < 100; attempt++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		n := l.Addr().(*net.TCPAddr).Port
+		other := n + 10000
+		if other > 65535 {
+			other = n - 10000
+			n = other
+		}
+		pair, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(other))
+		l.Close()
+		if err == nil {
+			pair.Close()
+			return strconv.Itoa(n)
+		}
 	}
-	return port
+	t.Fatal("no free cluster port pair")
+	return ""
 }
 
 func getFreePort(t testing.TB) string {

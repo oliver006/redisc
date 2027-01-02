@@ -35,3 +35,12 @@ func TestServerCleanup(t *testing.T) {
 		require.NotNil(t, cmd.ProcessState, "test cleanup must reap the server")
 	}
 }
+
+func TestConfiguredServerPort(t *testing.T) {
+	_, port := StartServer(t, nil, "bind 127.0.0.1\nport 0\n")
+	conn, err := dialTestNode(port)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, err = conn.Do("PING")
+	require.NoError(t, err)
+}
