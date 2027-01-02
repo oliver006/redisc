@@ -373,10 +373,10 @@ func (c *Conn) do(timeout time.Duration, retry bool, cmd string, args []interfac
 	// cause a new connection to be opened.
 	if cmd == "" && len(args) == 0 {
 		c.mu.Lock()
-		unbound := c.rc == nil
+		unbound, err := c.rc == nil, c.err
 		c.mu.Unlock()
-		if unbound {
-			return nil, nil, nil
+		if unbound || err != nil {
+			return nil, nil, err
 		}
 	}
 

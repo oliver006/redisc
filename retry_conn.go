@@ -28,10 +28,10 @@ var errPending = errors.New("redisc: drain pipeline replies before retrying")
 // shorter. redis.DoWithTimeout overrides the read timeout for each attempt.
 func RetryConn(c redis.Conn, maxAtt int, tryAgainDelay time.Duration) (redis.Conn, error) {
 	cc, ok := c.(*Conn)
-	if !ok {
+	if !ok || cc == nil {
 		return nil, errors.New("redisc: connection is not a *Conn")
 	}
-	if cc != nil && cc.pending != 0 {
+	if cc.pending != 0 {
 		return nil, errPending
 	}
 	if maxAtt < 1 {

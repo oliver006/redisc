@@ -682,3 +682,17 @@ func TestDrainMoved(t *testing.T) {
 	require.Equal(t, []interface{}{redis.Error("MOVED 12 localhost:6381")}, v)
 	require.Equal(t, []string{"localhost:6381"}, conn.cluster.mapping[12])
 }
+
+func TestInvalidConnectionState(t *testing.T) {
+	var nilConn *Conn
+	_, err := RetryConn(nilConn, 2, 0)
+	require.Error(t, err)
+	c := &Cluster{}
+	conn := c.Get()
+	require.NoError(t, conn.Close())
+	require.NoError(t, c.Close())
+	for _, closed := range []redis.Conn{conn, c.Get()} {
+		_, err = closed.Do("")
+		require.ErrorContains(t, err, "redisc: closed")
+	}
+}
