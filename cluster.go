@@ -78,6 +78,7 @@ type Cluster struct {
 	// shared values that are not meant to be used concurrently.
 	LayoutRefresh func(oldLayout, newLayout [HashSlots][]string)
 
+	refreshMu  sync.Mutex             // serialize discovery through publication, never callbacks
 	mu         sync.RWMutex           // protects following fields
 	err        error                  // closed cluster error
 	pools      map[string]*redis.Pool // created pools per node address
@@ -94,20 +95,48 @@ type Cluster struct {
 // it. The cluster automatically keeps its mapping up-to-date afterwards, based
 // on the redis commands' MOVED responses.
 func (c *Cluster) Refresh() error {
-	c.mu.Lock()
-	err := c.err
-	if err == nil {
-		c.refreshing = true
-	}
-	c.mu.Unlock()
-	if err != nil {
-		return err
-	}
-
 	return c.refresh(false)
 }
 
 func (c *Cluster) refresh(bg bool) error {
+	c.refreshMu.Lock()
+	c.mu.Lock()
+	err := c.err
+	c.refreshing = err == nil
+	c.mu.Unlock()
+	if err == nil {
+		var m *clusterLayout
+		m, err = c.discover()
+		if err == nil {
+			c.mu.Lock()
+			old := c.mapping
+			c.mapping, c.masters, c.replicas = m.mapping, m.masters, m.replicas
+			for addr, pool := range c.pools {
+				if !c.masters[addr] && !c.replicas[addr] {
+					pool.Close()
+					delete(c.pools, addr)
+				}
+			}
+			c.refreshing = false
+			c.mu.Unlock()
+			c.refreshMu.Unlock()
+			if c.LayoutRefresh != nil {
+				c.LayoutRefresh(old, m.mapping)
+			}
+			return nil
+		}
+	}
+	c.mu.Lock()
+	c.refreshing = false
+	c.mu.Unlock()
+	c.refreshMu.Unlock()
+	if bg && c.BgError != nil {
+		c.BgError(ClusterRefresh, err)
+	}
+	return err
+}
+
+func (c *Cluster) discover() (*clusterLayout, error) {
 	var errMsgs []string
 
 	// get master nodes first
@@ -127,41 +156,9 @@ func (c *Cluster) refresh(bg bool) error {
 			continue
 		}
 
-		// Publish only a complete, validated reply. Unassigned slots must
-		// not retain routes to nodes that disappeared from the cluster.
-		c.mu.Lock()
-		old := c.mapping
-		c.mapping, c.masters, c.replicas = m.mapping, m.masters, m.replicas
-		for addr, pool := range c.pools {
-			if !c.masters[addr] && !c.replicas[addr] {
-				pool.Close()
-				delete(c.pools, addr)
-			}
-		}
-		c.refreshing = false
-		c.mu.Unlock()
-
-		if c.LayoutRefresh != nil {
-			c.LayoutRefresh(old, m.mapping)
-		}
-
-		return nil
+		return m, nil
 	}
-
-	// reset the refreshing flag
-	c.mu.Lock()
-	c.refreshing = false
-	c.mu.Unlock()
-
-	msg := "redisc: all nodes failed\n"
-	msg += strings.Join(errMsgs, "\n")
-	err := errors.New(msg)
-	if bg && c.BgError != nil {
-		// in bg mode, this is already called in a distinct goroutine, so do not
-		// call BgError in a distinct one.
-		c.BgError(ClusterRefresh, err)
-	}
-	return err
+	return nil, errors.New("redisc: all nodes failed\n" + strings.Join(errMsgs, "\n"))
 }
 
 // needsRefresh handles automatic update of the mapping, either because no node

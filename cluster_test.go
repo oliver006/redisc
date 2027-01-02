@@ -1185,3 +1185,40 @@ func TestRefreshDuringStartupDial(t *testing.T) {
 	require.Equal(t, "value", got)
 	require.Equal(t, "127.0.0.1"+server.Addr, conn.boundAddr)
 }
+
+func slotsReply(addr string) resp.Array {
+	port, _ := strconv.Atoi(strings.TrimPrefix(addr, "127.0.0.1:"))
+	return resp.Array{resp.Array{int64(0), int64(HashSlots - 1), resp.Array{"127.0.0.1", int64(port)}}}
+}
+
+func TestRefreshSerialization(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls int32
+	var addr = make(chan string, 1)
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			close(started)
+			<-release
+			return slotsReply(<-addr)
+		}
+		return slotsReply("127.0.0.1:6381")
+	})
+	defer s.Close()
+	addr <- "127.0.0.1" + s.Addr
+	c := &Cluster{StartupNodes: []string{s.Addr}}
+	defer c.Close()
+	done := make(chan error, 2)
+	go func() { done <- c.Refresh() }()
+	<-started
+	go func() { done <- c.Refresh() }()
+	select {
+	case err := <-done:
+		close(release)
+		t.Fatalf("second discovery overtook the first (%v)", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	require.NoError(t, <-done)
+	require.NoError(t, <-done)
+	require.Equal(t, "127.0.0.1:6381", c.mapping[0][0])
+}
