@@ -52,6 +52,8 @@ type Cluster struct {
 	// specified TCP address, using the provided options as set in DialOptions.
 	// If this field is not nil, a redis.Pool is created for each node in the
 	// cluster and the pool is used to manage the connections returned by Get.
+	// Replica reads use a separate pool with the same dial and borrow hooks
+	// and limits. Stats aggregates both pools for an address.
 	CreatePool func(address string, options ...redis.DialOption) (*redis.Pool, error)
 
 	// PoolWaitTime is the time to wait when getting a connection from a pool
@@ -86,6 +88,7 @@ type Cluster struct {
 	refreshMu     sync.Mutex             // serialize discovery through publication, never callbacks
 	mu            sync.RWMutex           // protects following fields
 	err           error                  // closed cluster error
+	readPools     map[string]*redis.Pool // isolated replica sessions
 	pools         map[string]*redis.Pool // created pools per node address
 	masters       map[string]bool        // set of known active master nodes addresses, kept up-to-date
 	replicas      map[string]bool        // set of known active replica nodes addresses, kept up-to-date
@@ -148,6 +151,12 @@ func (c *Cluster) refresh(bg bool) error {
 		if !c.masters[addr] && !c.replicas[addr] {
 			retired = append(retired, pool)
 			delete(c.pools, addr)
+		}
+	}
+	for addr, pool := range c.readPools {
+		if !c.replicas[addr] {
+			retired = append(retired, pool)
+			delete(c.readPools, addr)
 		}
 	}
 	c.mu.Unlock()
@@ -244,7 +253,7 @@ func (c *Cluster) getClusterSlots(addr string) (*clusterLayout, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	conn, err := c.getConnContext(ctx, addr, false)
+	conn, err := c.getConnContext(ctx, addr, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -311,10 +320,10 @@ func (c *Cluster) getClusterSlots(addr string) (*clusterLayout, error) {
 }
 
 func (c *Cluster) getConnForAddr(addr string, forceDial bool) (redis.Conn, error) {
-	return c.getConnContext(context.Background(), addr, forceDial)
+	return c.getConnContext(context.Background(), addr, forceDial, false)
 }
 
-func (c *Cluster) getConnContext(ctx context.Context, addr string, forceDial bool) (redis.Conn, error) {
+func (c *Cluster) getConnContext(ctx context.Context, addr string, forceDial, readOnly bool) (redis.Conn, error) {
 	c.mu.Lock()
 
 	if err := c.err; err != nil {
@@ -355,9 +364,61 @@ func (c *Cluster) getConnContext(ctx context.Context, addr string, forceDial boo
 			defer pool.Close()
 		}
 	}
+	if readOnly {
+		if c.readPools == nil {
+			c.readPools = make(map[string]*redis.Pool)
+		}
+		if c.readPools[addr] == nil {
+			c.readPools[addr] = replicaPool(p)
+		}
+		p = c.readPools[addr]
+	}
 	c.mu.Unlock()
 
 	return c.getFromPool(ctx, p)
+}
+
+// Redigo discards a borrowed session after READONLY. Set the mode on
+// the underlying connection before lending it out instead. Restore it
+// on each borrow in case a previous user explicitly sent READWRITE.
+func replicaPool(base *redis.Pool) *redis.Pool {
+	return &redis.Pool{
+		MaxActive: base.MaxActive, MaxIdle: base.MaxIdle, Wait: base.Wait,
+		IdleTimeout: base.IdleTimeout, MaxConnLifetime: base.MaxConnLifetime,
+		DialContext: func(ctx context.Context) (redis.Conn, error) {
+			var conn redis.Conn
+			var err error
+			switch {
+			case base.DialContext != nil:
+				conn, err = base.DialContext(ctx)
+			case base.Dial != nil:
+				conn, err = base.Dial()
+			default:
+				return nil, errors.New("redisc: missing pool dialer")
+			}
+			if err == nil {
+				err = enableReplica(ctx, conn)
+			}
+			// Pool.GetContext closes the connection on a dial error.
+			return conn, err
+		},
+		TestOnBorrow: base.TestOnBorrow,
+		TestOnBorrowContext: func(ctx context.Context, conn redis.Conn, last time.Time) error {
+			if base.TestOnBorrowContext != nil {
+				if err := base.TestOnBorrowContext(ctx, conn, last); err != nil {
+					return err
+				}
+			}
+			return enableReplica(ctx, conn)
+		},
+	}
+}
+
+func enableReplica(ctx context.Context, conn redis.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := redis.DoContext(conn, ctx, "READONLY")
+	return err
 }
 
 func (c *Cluster) getFromPool(ctx context.Context, p *redis.Pool) (redis.Conn, error) {
@@ -400,11 +461,14 @@ func (c *Cluster) getConnForSlot(slot int, forceDial, readOnly bool) (redis.Conn
 }
 
 func (c *Cluster) getNodeConn(addr string, forceDial, readOnly bool) (redis.Conn, error) {
+	if readOnly && !forceDial && c.CreatePool != nil {
+		return c.getConnContext(context.Background(), addr, false, true)
+	}
 	conn, err := c.getConnForAddr(addr, forceDial)
 	if err != nil || !readOnly {
 		return conn, err
 	}
-	if _, err = doWithLimit(conn, "READONLY"); err != nil {
+	if err = enableReplica(context.Background(), conn); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -588,8 +652,11 @@ func (c *Cluster) Close() error {
 	}
 	c.err = errors.New("redisc: closed")
 	// Keep the map for Stats, but run arbitrary connection cleanup unlocked.
-	pools := make([]*redis.Pool, 0, len(c.pools))
+	pools := make([]*redis.Pool, 0, len(c.pools)+len(c.readPools))
 	for _, pool := range c.pools {
+		pools = append(pools, pool)
+	}
+	for _, pool := range c.readPools {
 		pools = append(pools, pool)
 	}
 	c.mu.Unlock()
@@ -608,6 +675,14 @@ func (c *Cluster) Stats() map[string]redis.PoolStats {
 	stats := make(map[string]redis.PoolStats, len(c.pools))
 	for address, pool := range c.pools {
 		stats[address] = pool.Stats()
+	}
+	for address, pool := range c.readPools {
+		all, read := stats[address], pool.Stats()
+		all.ActiveCount += read.ActiveCount
+		all.IdleCount += read.IdleCount
+		all.WaitCount += read.WaitCount
+		all.WaitDuration += read.WaitDuration
+		stats[address] = all
 	}
 	return stats
 }

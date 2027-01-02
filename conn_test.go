@@ -628,3 +628,33 @@ func TestReplicaRejectsReadOnly(t *testing.T) {
 		require.NoError(t, conn.Close())
 	}
 }
+
+func testReplicaPool(t *testing.T, ports []string) {
+	c := &Cluster{StartupNodes: ports, CreatePool: createPool}
+	defer c.Close()
+	require.NoError(t, c.Refresh())
+	addr := c.mapping[Slot("k")][1]
+	borrow := func() (redis.Conn, int64) {
+		conn := c.Get()
+		require.NoError(t, ReadOnlyConn(conn))
+		require.NoError(t, BindConn(conn, "k"))
+		id, err := redis.Int64(conn.Do("CLIENT", "ID"))
+		require.NoError(t, err)
+		return conn, id
+	}
+	first, id := borrow()
+	_, err := first.Do("READWRITE")
+	require.NoError(t, err)
+	require.NoError(t, first.Close())
+	require.Positive(t, c.Stats()[addr].IdleCount)
+	second, id2 := borrow()
+	require.Equal(t, id, id2)
+	_, err = second.Do("GET", "k")
+	require.NoError(t, err)
+	require.NoError(t, second.Close())
+	ordinary, err := c.getConnForAddr(addr, false)
+	require.NoError(t, err)
+	defer ordinary.Close()
+	_, err = ordinary.Do("GET", "k")
+	require.NotNil(t, ParseRedir(err))
+}

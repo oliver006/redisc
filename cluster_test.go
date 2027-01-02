@@ -64,6 +64,7 @@ func TestClusterRedisWithReplica(t *testing.T) {
 	}
 
 	t.Run("refresh startup nodes a replica", func(t *testing.T) { testClusterRefreshStartWithReplica(t, ports) })
+	t.Run("replica pool", func(t *testing.T) { testReplicaPool(t, ports) })
 	t.Run("conn readonly", func(t *testing.T) { testConnReadOnlyWithReplicas(t, ports) })
 	t.Run("each node some", func(t *testing.T) { testEachNodeSomeWithReplica(t, ports) })
 	t.Run("each node scan keys", func(t *testing.T) { testEachNodeScanKeysWithReplica(t, ports) })
