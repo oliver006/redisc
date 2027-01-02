@@ -85,6 +85,7 @@ type Cluster struct {
 	masters    map[string]bool        // set of known active master nodes addresses, kept up-to-date
 	replicas   map[string]bool        // set of known active replica nodes addresses, kept up-to-date
 	mapping    [HashSlots][]string    // hash slot number to master and replica(s) addresses, master is always at [0]
+	moved      map[int]string         // redirects received while discovery is in flight
 	refreshing bool                   // indicates if there's a refresh in progress
 }
 
@@ -109,6 +110,16 @@ func (c *Cluster) refresh(bg bool) error {
 		m, err = c.discover()
 		if err == nil {
 			c.mu.Lock()
+			// A MOVED can arrive after the server generated its reply.
+			// Keep replicas when both sources agree on the owner.
+			for slot, addr := range c.moved {
+				if route := m.mapping[slot]; len(route) == 0 || route[0] != addr {
+					m.mapping[slot] = []string{addr}
+					m.masters[addr] = true
+					delete(m.replicas, addr)
+				}
+			}
+			c.moved = nil
 			old := c.mapping
 			c.mapping, c.masters, c.replicas = m.mapping, m.masters, m.replicas
 			for addr, pool := range c.pools {
@@ -127,6 +138,7 @@ func (c *Cluster) refresh(bg bool) error {
 		}
 	}
 	c.mu.Lock()
+	c.moved = nil
 	c.refreshing = false
 	c.mu.Unlock()
 	c.refreshMu.Unlock()
@@ -177,6 +189,12 @@ func (c *Cluster) needsRefresh(re *RedirError) {
 		// configuration if the master's address is the same.
 		if current := c.mapping[re.NewSlot]; len(current) == 0 || current[0] != re.Addr {
 			c.mapping[re.NewSlot] = []string{re.Addr}
+			if c.refreshing {
+				if c.moved == nil {
+					c.moved = make(map[int]string)
+				}
+				c.moved[re.NewSlot] = re.Addr
+			}
 		} else {
 			// no refresh needed, the mapping already points to this address
 			return

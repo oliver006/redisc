@@ -1222,3 +1222,24 @@ func TestRefreshSerialization(t *testing.T) {
 	require.NoError(t, <-done)
 	require.Equal(t, "127.0.0.1:6381", c.mapping[0][0])
 }
+
+func TestMovedDuringDiscovery(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} {
+		close(started)
+		<-release
+		return slotsReply("127.0.0.1:6379")
+	})
+	defer s.Close()
+	c := &Cluster{StartupNodes: []string{s.Addr}}
+	defer c.Close()
+	done := make(chan error, 1)
+	go func() { done <- c.Refresh() }()
+	<-started
+	c.needsRefresh(&RedirError{Type: "MOVED", NewSlot: 42, Addr: "127.0.0.1:6380"})
+	close(release)
+	require.NoError(t, <-done)
+	require.Equal(t, []string{"127.0.0.1:6380"}, c.mapping[42])
+	require.True(t, c.masters["127.0.0.1:6380"])
+	require.Equal(t, []string{"127.0.0.1:6379"}, c.mapping[43])
+}
