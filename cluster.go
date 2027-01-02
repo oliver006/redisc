@@ -137,7 +137,7 @@ func (c *Cluster) refresh(bg bool) error {
 			c.mu.Unlock()
 			c.refreshMu.Unlock()
 			if c.LayoutRefresh != nil {
-				c.LayoutRefresh(old, m.mapping)
+				c.LayoutRefresh(copyLayout(old), copyLayout(m.mapping))
 			}
 			return nil
 		}
@@ -151,6 +151,14 @@ func (c *Cluster) refresh(bg bool) error {
 		c.BgError(ClusterRefresh, err)
 	}
 	return err
+}
+
+// Copy the addresses too. Ranges in the live map share their backing slices.
+func copyLayout(layout [HashSlots][]string) [HashSlots][]string {
+	for i, route := range layout {
+		layout[i] = append([]string(nil), route...)
+	}
+	return layout
 }
 
 func (c *Cluster) discover() (*clusterLayout, error) {

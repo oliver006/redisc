@@ -1290,3 +1290,15 @@ func TestDiscoveryDeadline(t *testing.T) {
 	defer pooled.Close()
 	require.ErrorContains(t, pooled.Refresh(), "deadline exceeded")
 }
+
+func TestLayoutCallbackIsolation(t *testing.T) {
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} { return slotsReply("127.0.0.1:6379") })
+	defer s.Close()
+	c := &Cluster{StartupNodes: []string{s.Addr}, LayoutRefresh: func(_, next [HashSlots][]string) {
+		next[0][0] = "changed"
+		require.Equal(t, "127.0.0.1:6379", next[1][0])
+	}}
+	defer c.Close()
+	require.NoError(t, c.Refresh())
+	require.Equal(t, "127.0.0.1:6379", c.mapping[0][0])
+}
