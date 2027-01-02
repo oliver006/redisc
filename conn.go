@@ -293,8 +293,8 @@ func ReadOnlyConn(c redis.Conn) error {
 // a cluster node, it will attempt to connect to a replica instead of the
 // master and will automatically emit a READONLY command so that the replica
 // agrees to serve read commands. Be aware that reading from a replica may
-// return stale data. Sending write commands on a read-only connection will
-// fail with a MOVED error.  See http://redis.io/commands/readonly for more
+// return stale data. ReadOnly is a routing preference. When no
+// replica is available, writes on the primary can succeed.  See http://redis.io/commands/readonly for more
 // details.
 //
 // If the connection is already bound to a node, either via a call to Do, Send,
@@ -508,10 +508,8 @@ func (c *Conn) Close() error {
 
 func (c *Conn) closeLocked() (err error) {
 	if c.rc != nil {
-		// this may be a pooled connection, so make sure the readOnly flag is reset
-		if c.readOnly {
-			_, _ = doWithLimit(c.rc, "READWRITE")
-		}
+		// Redigo itself handles pooled session state. Sending a command
+		// here would flush uncommitted Send calls even on a direct dial.
 		err = c.rc.Close()
 	}
 	return err

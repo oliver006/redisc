@@ -207,8 +207,17 @@ func testConnReadOnlyNoReplica(t *testing.T, ports []string) {
 	cc := conn.(*Conn)
 	assert.NoError(t, cc.ReadOnly(), "ReadOnly")
 
+	direct, err := c.Dial()
+	require.NoError(t, err)
+	require.NoError(t, ReadOnlyConn(direct))
+	require.NoError(t, direct.Send("SET", "buffered{b}", 1))
+	require.NoError(t, direct.Close())
+	v0, err := cc.Do("GET", "buffered{b}")
+	require.NoError(t, err)
+	require.Nil(t, v0)
+
 	// both get and set work, because the connection is on a master
-	_, err := cc.Do("SET", "b", 1)
+	_, err = cc.Do("SET", "b", 1)
 	assert.NoError(t, err, "SET")
 	v, err := redis.Int(cc.Do("GET", "b"))
 	if assert.NoError(t, err, "GET") {
