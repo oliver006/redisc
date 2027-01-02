@@ -597,3 +597,30 @@ func TestRetryWritableScript(t *testing.T) {
 		require.Equal(t, int32(1), atomic.LoadInt32(&calls))
 	}
 }
+
+func TestRedirectReleasesPoolSlot(t *testing.T) {
+	addr := make(chan string, 1)
+	s := redistest.StartMockServer(t, func(cmd string, _ ...string) interface{} {
+		if cmd == "GET" {
+			select {
+			case target := <-addr:
+				return resp.Error("ASK 1 " + target)
+			default:
+			}
+		}
+		return resp.OK{}
+	})
+	defer s.Close()
+	target := "127.0.0.1" + s.Addr
+	addr <- target
+	c := &Cluster{PoolWaitTime: time.Second, CreatePool: func(a string, _ ...redis.DialOption) (*redis.Pool, error) {
+		p := redistest.NewPool(t, a)
+		p.Wait, p.MaxActive = true, 1
+		return p, nil
+	}}
+	defer c.Close()
+	c.mapping[Slot("k")] = []string{target}
+	rc := retryBound(t, c, "k")
+	_, err := rc.Do("GET", "k")
+	require.NoError(t, err)
+}

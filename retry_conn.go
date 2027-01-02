@@ -102,7 +102,13 @@ func (rc *retryConn) redirect(re *RedirError) error {
 	cluster := c.cluster
 	c.mu.Lock()
 	readOnly, source := c.readOnly, c.boundAddr
+	// Never wait for another pool while holding the previous pool's slot.
+	cerr := c.closeLocked()
+	c.rc, c.boundAddr = nil, ""
 	c.mu.Unlock()
+	if cerr != nil && cluster.BgError != nil {
+		go cluster.BgError(RetryCloseConn, cerr)
+	}
 
 	addr := re.Addr
 	var conn redis.Conn
@@ -126,12 +132,8 @@ func (rc *retryConn) redirect(re *RedirError) error {
 	}
 
 	c.mu.Lock()
-	cerr := c.closeLocked()
 	c.rc, c.boundAddr, c.readOnly = conn, addr, readOnly
 	c.mu.Unlock()
-	if cerr != nil && cluster.BgError != nil {
-		go cluster.BgError(RetryCloseConn, cerr)
-	}
 	return nil
 }
 
