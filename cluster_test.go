@@ -1302,3 +1302,21 @@ func TestLayoutCallbackIsolation(t *testing.T) {
 	require.NoError(t, c.Refresh())
 	require.Equal(t, "127.0.0.1:6379", c.mapping[0][0])
 }
+
+func TestCloseDuringPoolCreation(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	p := &redis.Pool{Dial: func() (redis.Conn, error) { return nil, context.Canceled }}
+	c := &Cluster{CreatePool: func(string, ...redis.DialOption) (*redis.Pool, error) {
+		close(started)
+		<-release
+		return p, nil
+	}}
+	done := make(chan error, 1)
+	go func() { _, err := c.getConnForAddr("node:6379", false); done <- err }()
+	<-started
+	require.NoError(t, c.Close())
+	close(release)
+	require.ErrorContains(t, <-done, "redisc: closed")
+	require.Empty(t, c.Stats())
+	require.ErrorContains(t, p.Get().Err(), "closed pool")
+}

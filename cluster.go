@@ -322,6 +322,11 @@ func (c *Cluster) getConnContext(ctx context.Context, addr string, forceDial boo
 		}
 
 		c.mu.Lock()
+		if err := c.err; err != nil {
+			c.mu.Unlock()
+			pool.Close()
+			return nil, err
+		}
 		// check again, concurrent request may have set the pool in the meantime
 		if p = c.pools[addr]; p == nil {
 			if c.pools == nil {
