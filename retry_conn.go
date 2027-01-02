@@ -47,10 +47,17 @@ type retryConn struct {
 }
 
 func (rc *retryConn) Do(cmd string, args ...interface{}) (interface{}, error) {
-	return rc.DoWithTimeout(-1, cmd, args...)
+	return rc.do(-1, cmd, args...)
 }
 
 func (rc *retryConn) DoWithTimeout(timeout time.Duration, cmd string, args ...interface{}) (interface{}, error) {
+	if timeout < 0 {
+		return nil, errNegativeTimeout
+	}
+	return rc.do(timeout, cmd, args...)
+}
+
+func (rc *retryConn) do(timeout time.Duration, cmd string, args ...interface{}) (interface{}, error) {
 	if rc.c.pending != 0 {
 		return nil, errPending
 	}

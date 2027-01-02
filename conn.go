@@ -14,6 +14,8 @@ import (
 	"github.com/oliver006/redigo/redis"
 )
 
+var errNegativeTimeout = errors.New("redisc: negative read timeout")
+
 var _ redis.ConnWithTimeout = (*Conn)(nil)
 
 // Conn is a redis cluster connection. When returned by Get or Dial, it is not
@@ -340,7 +342,7 @@ func (c *Conn) ReadOnly() error {
 // connection is not yet bound to a cluster node, it will be after this call,
 // based on the rules documented in the Conn type.
 func (c *Conn) Do(cmd string, args ...interface{}) (interface{}, error) {
-	return c.DoWithTimeout(-1, cmd, args...)
+	return c.doCommand(-1, cmd, args...)
 }
 
 // DoWithTimeout sends a command to the server and returns the received reply.
@@ -350,6 +352,13 @@ func (c *Conn) Do(cmd string, args ...interface{}) (interface{}, error) {
 // The timeout overrides the read timeout set when dialing the connection (in
 // the DialOptions of the Cluster).
 func (c *Conn) DoWithTimeout(timeout time.Duration, cmd string, args ...interface{}) (interface{}, error) {
+	if timeout < 0 {
+		return nil, errNegativeTimeout
+	}
+	return c.doCommand(timeout, cmd, args...)
+}
+
+func (c *Conn) doCommand(timeout time.Duration, cmd string, args ...interface{}) (interface{}, error) {
 	args, err := commandArgs(args)
 	if err != nil {
 		return nil, err
@@ -461,7 +470,7 @@ func (c *Conn) Send(cmd string, args ...interface{}) error {
 // yet bound to a cluster node, it will be after this call, based on the rules
 // documented in the Conn type.
 func (c *Conn) Receive() (interface{}, error) {
-	return c.ReceiveWithTimeout(-1)
+	return c.receive(-1)
 }
 
 // ReceiveWithTimeout receives a single reply from the Redis server.  If the
@@ -470,7 +479,14 @@ func (c *Conn) Receive() (interface{}, error) {
 //
 // The timeout overrides the read timeout set when dialing the connection (in
 // the DialOptions of the Cluster).
-func (c *Conn) ReceiveWithTimeout(timeout time.Duration) (v interface{}, err error) {
+func (c *Conn) ReceiveWithTimeout(timeout time.Duration) (interface{}, error) {
+	if timeout < 0 {
+		return nil, errNegativeTimeout
+	}
+	return c.receive(timeout)
+}
+
+func (c *Conn) receive(timeout time.Duration) (v interface{}, err error) {
 	rc, _, err := c.bind(-1, false)
 	if err != nil {
 		return nil, err

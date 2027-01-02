@@ -658,3 +658,18 @@ func testReplicaPool(t *testing.T, ports []string) {
 	_, err = ordinary.Do("GET", "k")
 	require.NotNil(t, ParseRedir(err))
 }
+
+func TestNegativeTimeoutBeforeBinding(t *testing.T) {
+	c := &Cluster{}
+	conn := c.Get().(*Conn)
+	defer conn.Close()
+	rc, err := RetryConn(conn, 3, 0)
+	require.NoError(t, err)
+	for _, candidate := range []redis.Conn{conn, rc} {
+		_, err = redis.DoWithTimeout(candidate, -time.Second, "INCR", "key")
+		require.ErrorIs(t, err, errNegativeTimeout)
+	}
+	_, err = redis.ReceiveWithTimeout(conn, -1)
+	require.ErrorIs(t, err, errNegativeTimeout)
+	require.Nil(t, conn.rc)
+}
