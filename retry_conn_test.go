@@ -647,3 +647,34 @@ func TestRetryCustomValue(t *testing.T) {
 	require.Equal(t, incrementingArg(1), value)
 	require.Same(t, &value, args[1])
 }
+
+func TestRetryTimeoutOnlyWrapper(t *testing.T) {
+	type timeoutOnly struct{ redis.ConnWithTimeout }
+	type plain struct{ redis.Conn }
+	for _, bounded := range []bool{true, false} {
+		dst := redistest.StartMockServer(t, func(string, ...string) interface{} { return resp.OK{} })
+		t.Cleanup(dst.Close)
+		c := redirectConn(t, "ASK 1 "+dst.Addr)
+		c.cluster.CreatePool = func(addr string, _ ...redis.DialOption) (*redis.Pool, error) {
+			return &redis.Pool{Dial: func() (redis.Conn, error) {
+				conn, err := redis.Dial("tcp", addr)
+				if err != nil {
+					return nil, err
+				}
+				if bounded {
+					return timeoutOnly{conn.(redis.ConnWithTimeout)}, nil
+				}
+				return plain{conn}, nil
+			}}, nil
+		}
+		rc, err := RetryConn(c, 2, 0)
+		require.NoError(t, err)
+		_, err = rc.Do("GET", "key")
+		if bounded {
+			require.NoError(t, err)
+		} else {
+			require.ErrorIs(t, err, errUnbounded)
+		}
+		require.NoError(t, c.cluster.Close())
+	}
+}

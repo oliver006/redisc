@@ -54,6 +54,9 @@ type Cluster struct {
 	// cluster and the pool is used to manage the connections returned by Get.
 	// Replica reads use a separate pool with the same dial and borrow hooks
 	// and limits. Stats aggregates both pools for an address.
+	// For discovery, replica setup and retries, pool dialers must expose
+	// redis.ConnWithContext or redis.ConnWithTimeout. Timeout-only wrappers
+	// must configure dial and write deadlines separately.
 	CreatePool func(address string, options ...redis.DialOption) (*redis.Pool, error)
 
 	// PoolWaitTime is the time to wait when getting a connection from a pool
@@ -259,7 +262,7 @@ func (c *Cluster) getClusterSlots(addr string) (*clusterLayout, error) {
 	}
 	defer conn.Close()
 
-	vals, err := redis.Values(redis.DoContext(conn, ctx, "CLUSTER", "SLOTS"))
+	vals, err := redis.Values(doBounded(ctx, conn, "CLUSTER", "SLOTS"))
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +420,7 @@ func replicaPool(base *redis.Pool) *redis.Pool {
 func enableReplica(ctx context.Context, conn redis.Conn) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := redis.DoContext(conn, ctx, "READONLY")
+	_, err := doBounded(ctx, conn, "READONLY")
 	return err
 }
 

@@ -429,7 +429,31 @@ func (c *Conn) do(timeout time.Duration, retry bool, cmd string, args []interfac
 func doWithLimit(conn redis.Conn, cmd string, args ...interface{}) (interface{}, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return redis.DoContext(conn, ctx, cmd, args...)
+	return doBounded(ctx, conn, cmd, args...)
+}
+
+// A pooled connection always implements ConnWithContext, even when its
+// underlying custom dialer does not. Obtain Redigo's unsupported-interface
+// sentinel without issuing a command. Never retry a server or transport error.
+var _, noContext = redis.DoContext(nil, context.Background(), "")
+var _, noTimeout = redis.DoWithTimeout(nil, 0, "")
+var errUnbounded = errors.New("redisc: pool dialer must provide redis.ConnWithContext or redis.ConnWithTimeout for discovery, replica setup and retries")
+
+func doBounded(ctx context.Context, conn redis.Conn, cmd string, args ...interface{}) (interface{}, error) {
+	v, err := redis.DoContext(conn, ctx, cmd, args...)
+	if err != noContext {
+		return v, err
+	}
+	deadline, _ := ctx.Deadline()
+	left := time.Until(deadline)
+	if left <= 0 {
+		return nil, context.DeadlineExceeded
+	}
+	v, err = redis.DoWithTimeout(conn, left, cmd, args...)
+	if err == noTimeout {
+		return nil, errUnbounded
+	}
+	return v, err
 }
 
 func (c *Conn) handleRedirect(err error) *RedirError {
