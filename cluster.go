@@ -128,15 +128,19 @@ func (c *Cluster) refresh(bg bool) error {
 			c.moved = nil
 			old := c.mapping
 			c.mapping, c.masters, c.replicas = m.mapping, m.masters, m.replicas
+			var retired []*redis.Pool
 			for addr, pool := range c.pools {
 				if !c.masters[addr] && !c.replicas[addr] {
-					pool.Close()
+					retired = append(retired, pool)
 					delete(c.pools, addr)
 				}
 			}
 			c.refreshing, c.refreshFailed = false, false
 			c.mu.Unlock()
 			c.refreshMu.Unlock()
+			for _, pool := range retired {
+				pool.Close()
+			}
 			if c.LayoutRefresh != nil {
 				c.LayoutRefresh(copyLayout(old), copyLayout(m.mapping))
 			}
@@ -563,20 +567,21 @@ func (c *Cluster) EachNode(replicas bool, fn func(addr string, conn redis.Conn) 
 // that were created, if any.
 func (c *Cluster) Close() error {
 	c.mu.Lock()
-	err := c.err
-	if err == nil {
-		c.err = errors.New("redisc: closed")
-		for _, p := range c.pools {
-			if e := p.Close(); e != nil && err == nil {
-				// note that Pool.Close always returns nil.
-				err = e
-			}
-		}
-		// keep c.pools around so that Stats can still be called after Close
+	if err := c.err; err != nil {
+		c.mu.Unlock()
+		return err
+	}
+	c.err = errors.New("redisc: closed")
+	// Keep the map for Stats, but run arbitrary connection cleanup unlocked.
+	pools := make([]*redis.Pool, 0, len(c.pools))
+	for _, pool := range c.pools {
+		pools = append(pools, pool)
 	}
 	c.mu.Unlock()
-
-	return err
+	for _, pool := range pools {
+		pool.Close()
+	}
+	return nil
 }
 
 // Stats returns the current statistics for all pools. Keys are node's

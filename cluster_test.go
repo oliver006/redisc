@@ -1362,3 +1362,36 @@ func TestRepeatedMovedAfterFailedRefresh(t *testing.T) {
 	require.Equal(t, int32(2), atomic.LoadInt32(&calls))
 	require.True(t, c.masters[addr])
 }
+
+type onCloseConn struct {
+	redis.Conn
+	onClose func()
+}
+
+func (c onCloseConn) Close() error {
+	c.onClose()
+	return c.Conn.Close()
+}
+
+func TestPoolCleanupCanReadStats(t *testing.T) {
+	s := redistest.StartMockServer(t, func(string, ...string) interface{} { return resp.OK{} })
+	defer s.Close()
+	c := &Cluster{}
+	p := &redis.Pool{MaxIdle: 1, Dial: func() (redis.Conn, error) {
+		conn, err := redis.Dial("tcp", s.Addr)
+		if err != nil {
+			return nil, err
+		}
+		return onCloseConn{conn, func() { c.Stats() }}, nil
+	}}
+	c.pools = map[string]*redis.Pool{s.Addr: p}
+	require.NoError(t, p.Get().Close())
+	done := make(chan error, 1)
+	go func() { done <- c.Close() }()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("deadlocked closing pool")
+	}
+}
