@@ -48,6 +48,7 @@ func TestClusterRedis(t *testing.T) {
 	t.Run("conn blank do", func(t *testing.T) { testConnBlankDo(t, ports) })
 	t.Run("conn with timeout", func(t *testing.T) { testConnWithTimeout(t, ports) })
 	t.Run("retry conn too many attempts", func(t *testing.T) { testRetryConnTooManyAttempts(t, ports) })
+	t.Run("retry transaction", func(t *testing.T) { testRetryTransaction(t, ports) })
 	t.Run("retry conn moved", func(t *testing.T) { testRetryConnMoved(t, ports) })
 	t.Run("each node none", func(t *testing.T) { testEachNodeNone(t, ports) })
 	t.Run("each node some", func(t *testing.T) { testEachNodeSome(t, ports) })

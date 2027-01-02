@@ -507,3 +507,29 @@ func TestRetryConnAskTryAgain(t *testing.T) {
 	defer mu.Unlock()
 	require.Equal(t, []string{"ASKING", "GET", "ASKING", "GET"}, commands)
 }
+
+func retryBound(t *testing.T, c *Cluster, key string) redis.Conn {
+	t.Helper()
+	conn := c.Get()
+	t.Cleanup(func() { conn.Close() })
+	require.NoError(t, BindConn(conn, key))
+	rc, err := RetryConn(conn, 3, 0)
+	require.NoError(t, err)
+	return rc
+}
+
+func testRetryTransaction(t *testing.T, ports []string) {
+	c := &Cluster{StartupNodes: ports}
+	defer c.Close()
+	require.NoError(t, c.Refresh())
+	rc := retryBound(t, c, "a")
+	_, err := rc.Do("multi")
+	require.NoError(t, err)
+	_, err = rc.Do("SET", "tx{b}", "unexpected")
+	require.NotNil(t, ParseRedir(err))
+	_, err = rc.Do("DISCARD")
+	require.NoError(t, err)
+	v, err := rc.Do("GET", "tx{b}")
+	require.NoError(t, err)
+	require.Nil(t, v)
+}

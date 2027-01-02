@@ -48,6 +48,7 @@ type Conn struct {
 	// conn.Send/conn.Flush), a mutex is needed to protect concurrent accesses.
 	mu        sync.Mutex
 	readOnly  bool
+	multi     bool
 	boundAddr string
 	err       error
 	rc        redis.Conn
@@ -359,6 +360,16 @@ func (c *Conn) do(timeout time.Duration, retry bool, cmd string, args []interfac
 	default:
 		v, err = rc.Do(cmd, args...)
 	}
+	if err == nil {
+		switch strings.ToUpper(cmd) {
+		case "MULTI":
+			c.multi = true
+		case "EXEC", "DISCARD":
+			c.multi = false
+		}
+	} else if strings.EqualFold(cmd, "EXEC") && isRedisErr(err, "EXECABORT") {
+		c.multi = false
+	}
 	return v, c.handleRedirect(err), err
 }
 
@@ -390,7 +401,12 @@ func (c *Conn) Send(cmd string, args ...interface{}) error {
 	if err != nil {
 		return err
 	}
-	return rc.Send(cmd, args...)
+	err = rc.Send(cmd, args...)
+	// Conservatively pin pipelined transactions until confirmed cleanup.
+	if err == nil && strings.EqualFold(cmd, "MULTI") {
+		c.multi = true
+	}
+	return err
 }
 
 // Receive receives a single reply from the server. If the connection is not
