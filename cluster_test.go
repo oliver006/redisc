@@ -1111,8 +1111,13 @@ func TestRefreshPreservesLastGoodLayout(t *testing.T) {
 	first := resp.Array{int64(0), int64(10), primary, replica}
 	c := &Cluster{
 		StartupNodes: []string{addr},
-		CreatePool:   createPool,
-		AllowNode:    func(s string) bool { return s == addr || s == "replica.example:7000" },
+		CreatePool: func(a string, opts ...redis.DialOption) (*redis.Pool, error) {
+			if a != addr {
+				return nil, context.DeadlineExceeded
+			}
+			return createPool(a, opts...)
+		},
+		AllowNode: func(s string) bool { return s == addr || s == "replica.example:7000" },
 	}
 	defer c.Close()
 	replies <- resp.Array{first}
@@ -1242,4 +1247,22 @@ func TestMovedDuringDiscovery(t *testing.T) {
 	require.Equal(t, []string{"127.0.0.1:6380"}, c.mapping[42])
 	require.True(t, c.masters["127.0.0.1:6380"])
 	require.Equal(t, []string{"127.0.0.1:6379"}, c.mapping[43])
+}
+
+func TestDiscoveryFallback(t *testing.T) {
+	down := redistest.StartMockServer(t, func(string, ...string) interface{} { return resp.Error("ERR down") })
+	defer down.Close()
+	for _, replica := range []bool{true, false} {
+		s := redistest.StartMockServer(t, func(string, ...string) interface{} { return slotsReply("127.0.0.1:6380") })
+		t.Cleanup(s.Close)
+		c := &Cluster{masters: map[string]bool{down.Addr: true}}
+		if replica {
+			c.replicas = map[string]bool{s.Addr: true}
+		} else {
+			c.StartupNodes = []string{s.Addr}
+		}
+		require.NoError(t, c.Refresh())
+		require.True(t, c.masters["127.0.0.1:6380"])
+		require.NoError(t, c.Close())
+	}
 }

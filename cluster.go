@@ -151,17 +151,14 @@ func (c *Cluster) refresh(bg bool) error {
 func (c *Cluster) discover() (*clusterLayout, error) {
 	var errMsgs []string
 
-	// get master nodes first
-	addrs, _ := c.getNodeAddrs(false)
-	if len(addrs) == 0 {
-		// when master nodes cannot be obtained, try to get all replicas
-		if addrs, _ = c.getNodeAddrs(true); len(addrs) == 0 {
-			// when there is no node information, StartupNodes is always used to populate
-			addrs = c.StartupNodes
+	primaries, _ := c.getNodeAddrs(false)
+	replicas, _ := c.getNodeAddrs(true)
+	seen := make(map[string]bool)
+	for _, addr := range append(append(primaries, replicas...), c.StartupNodes...) {
+		if seen[addr] {
+			continue
 		}
-	}
-
-	for _, addr := range addrs {
+		seen[addr] = true
 		m, err := c.getClusterSlots(addr)
 		if err != nil {
 			errMsgs = append(errMsgs, err.Error())
