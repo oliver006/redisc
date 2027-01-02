@@ -608,3 +608,23 @@ func TestBindUnavailableOwner(t *testing.T) {
 	require.Empty(t, conn.boundAddr)
 	require.NoError(t, conn.Bind())
 }
+
+func TestReplicaRejectsReadOnly(t *testing.T) {
+	s := redistest.StartMockServer(t, func(cmd string, _ ...string) interface{} {
+		if cmd != "READONLY" {
+			t.Errorf("unexpected command %s", cmd)
+		}
+		return resp.Error("ERR READONLY rejected")
+	})
+	defer s.Close()
+	c := &Cluster{masters: map[string]bool{"primary": true}, replicas: map[string]bool{s.Addr: true}}
+	defer c.Close()
+	c.mapping[Slot("key")] = []string{"primary", s.Addr}
+	for _, keys := range [][]string{nil, {"key"}} {
+		conn := c.Get().(*Conn)
+		require.NoError(t, conn.ReadOnly())
+		require.ErrorContains(t, conn.Bind(keys...), "READONLY rejected")
+		require.Empty(t, conn.boundAddr)
+		require.NoError(t, conn.Close())
+	}
+}

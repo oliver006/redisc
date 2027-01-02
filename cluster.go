@@ -395,11 +395,20 @@ func (c *Cluster) getConnForSlot(slot int, forceDial, readOnly bool) (redis.Conn
 	} else {
 		readOnly = false
 	}
-	conn, err := c.getConnForAddr(addr, forceDial)
-	if err == nil && readOnly {
-		_, _ = doWithLimit(conn, "READONLY")
-	}
+	conn, err := c.getNodeConn(addr, forceDial, readOnly)
 	return conn, addr, err
+}
+
+func (c *Cluster) getNodeConn(addr string, forceDial, readOnly bool) (redis.Conn, error) {
+	conn, err := c.getConnForAddr(addr, forceDial)
+	if err != nil || !readOnly {
+		return conn, err
+	}
+	if _, err = doWithLimit(conn, "READONLY"); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 // a *rand.Rand is not safe for concurrent access
@@ -409,7 +418,7 @@ var rnd = struct {
 }{Rand: rand.New(rand.NewSource(time.Now().UnixNano()))} //nolint:gosec
 
 func (c *Cluster) getRandomConn(forceDial, readOnly bool) (redis.Conn, string, error) {
-	addrs, _ := c.getNodeAddrs(readOnly)
+	addrs, replicas := c.getNodeAddrs(readOnly)
 	rnd.Lock()
 	perms := rnd.Perm(len(addrs))
 	rnd.Unlock()
@@ -417,11 +426,8 @@ func (c *Cluster) getRandomConn(forceDial, readOnly bool) (redis.Conn, string, e
 	var errMsgs []string //nolint:prealloc
 	for _, ix := range perms {
 		addr := addrs[ix]
-		conn, err := c.getConnForAddr(addr, forceDial)
+		conn, err := c.getNodeConn(addr, forceDial, replicas)
 		if err == nil {
-			if readOnly {
-				_, _ = doWithLimit(conn, "READONLY")
-			}
 			return conn, addr, nil
 		}
 		errMsgs = append(errMsgs, err.Error())
@@ -443,6 +449,9 @@ func (c *Cluster) getConn(preferredSlot int, forceDial, readOnly bool) (conn red
 		return conn, addr, nil
 	}
 	if err != errNoNodeForSlot {
+		if readOnly {
+			return nil, "", err
+		}
 		return c.getRandomConn(forceDial, readOnly)
 	}
 
