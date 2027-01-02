@@ -112,3 +112,22 @@ func TestCheckerMissingKey(t *testing.T) {
 	require.Same(t, conn, ck.conn)
 	require.Equal(t, stats{reads: 1, failedWrites: 1}, ck.check("key"))
 }
+
+func TestCheckerRollbackBeforeIncrement(t *testing.T) {
+	for _, reply := range []interface{}{"5", resp.Error("TRYAGAIN")} {
+		server := redistest.StartMockServer(t, func(cmd string, _ ...string) interface{} {
+			if cmd == "GET" {
+				return reply
+			}
+			return int64(1)
+		})
+		conn, err := redis.Dial("tcp", server.Addr)
+		require.NoError(t, err)
+		ck := checker{conn: conn, retry: true, cache: map[string]int{"key": 5}}
+		got := ck.check("key")
+		require.Equal(t, 5, got.lostWrites)
+		require.Equal(t, 1, ck.cache["key"])
+		ck.close()
+		server.Close()
+	}
+}

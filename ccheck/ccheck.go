@@ -139,11 +139,7 @@ func (ck *checker) check(key string) (s stats) {
 			}
 		} else {
 			s.reads++
-			if exp > v {
-				s.lostWrites = exp - v
-			} else {
-				s.noAckWrites = v - exp
-			}
+			s.compare(exp, v)
 			// Don't count the same difference again if INCR fails.
 			ck.cache[key] = v
 		}
@@ -159,9 +155,22 @@ func (ck *checker) check(key string) (s stats) {
 		ck.reportError("write", key, err)
 	} else {
 		s.writes++
+		// INCR gives us an atomic observation of the value just before
+		// the write, even if GET failed or failover occurred since GET.
+		if prev, ok := ck.cache[key]; ok {
+			s.compare(prev, v-1)
+		}
 		ck.cache[key] = v
 	}
 	return s
+}
+
+func (s *stats) compare(expected, observed int) {
+	if expected > observed {
+		s.lostWrites += expected - observed
+	} else {
+		s.noAckWrites += observed - expected
+	}
 }
 
 // reportError returns true if the connection can no longer be used.
